@@ -1,0 +1,391 @@
+// DATAMIMIC for VS Code
+// Copyright (c) 2026 rapiddweller
+// SPDX-License-Identifier: MIT
+
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import { migrationFlows } from '../../core/creation/container/migrationFlows.js';
+import { modelFlows } from '../../core/creation/container/modelFlows.js';
+import { templateFlows } from '../../core/creation/container/templateFlows.js';
+import type { CreationFlow } from '../../core/creation/creationFlow.js';
+import {
+  UploadFailedError,
+  createOnPlatform,
+  existingTargets,
+  pullCreated,
+  sourceProblem,
+  withEmbeddedFiles,
+} from '../../core/creation/street/createFile.js';
+import { CancellationError, PlatformErrorCode, PlatformException } from '../../core/platformHttp.js';
+import type { ActiveWorkspace, DatamimicPlatformService } from '../platformService.js';
+import { showCreationPanel } from './truck/creationPanel.js';
+
+const CSV_SAMPLE_BYTES = 8 * 1024;
+
+function resolveTargetDir(workspace: ActiveWorkspace, resource?: vscode.Uri): string {
+  if (!resource || resource.scheme !== 'file') {
+    return '';
+  }
+  const fsPath = path.resolve(resource.fsPath);
+  if (fsPath === workspace.folder.root) {
+    return '';
+  }
+  try {
+    const stat = fs.statSync(fsPath);
+    const dirPath = stat.isDirectory() ? fsPath : path.dirname(fsPath);
+    if (dirPath === workspace.folder.root) {
+      return '';
+    }
+    return workspace.folder.pathOf(dirPath) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+async function saveIfOpen(filePath: string): Promise<void> {
+  const resolved = path.resolve(filePath);
+  for (const doc of vscode.workspace.textDocuments) {
+    if (doc.uri.scheme === 'file' && path.resolve(doc.uri.fsPath) === resolved && doc.isDirty) {
+      await doc.save();
+    }
+  }
+}
+
+function readTextSample(filePath: string, maxBytes: number): string {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(maxBytes);
+    const bytesRead = fs.readSync(fd, buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead).toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+async function openCreatedAndNotify(paths: readonly string[], workspace: ActiveWorkspace): Promise<void> {
+  const pulled = await vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Notification,
+      title: 'Pulling created files from the DATAMIMIC Platform…',
+      cancellable: true,
+    },
+    async (_progress, token) => {
+      if (token.isCancellationRequested) {
+        return null;
+      }
+      return pullCreated(paths, workspace.session);
+    },
+  );
+
+  if (!pulled) {
+    void vscode.window.showInformationMessage(
+      `Created on the platform (${paths.join(', ')}). Sync continues in the background.`,
+    );
+    return;
+  }
+
+  const firstLocal = pulled.find((f) => f.local !== null)?.local;
+  const missingLocal = pulled.filter((f) => f.local === null).map((f) => f.path);
+
+  if (firstLocal) {
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(firstLocal));
+    await vscode.window.showTextDocument(doc, { preview: false });
+  }
+
+  if (missingLocal.length > 0) {
+    void vscode.window.showInformationMessage(
+      `Created on the platform, but not yet pulled locally: ${missingLocal.join(', ')}.`,
+    );
+  }
+}
+
+/** Composition root for "DATAMIMIC: New File from Template…". */
+export async function newFileFromTemplateCommand(
+  platform: DatamimicPlatformService,
+  resource?: vscode.Uri,
+): Promise<void> {
+  const workspace = platform.activeWorkspace;
+  if (!workspace) {
+    void vscode.window.showWarningMessage('Open a synced DATAMIMIC project folder first.');
+    return;
+  }
+
+  let flows: CreationFlow[];
+  try {
+    const templates = await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: 'Loading DATAMIMIC file templates…',
+        cancellable: false,
+      },
+      () => platform.workspaceApi.templates(workspace.identity.projectId),
+    );
+    flows = templateFlows(templates);
+  } catch (error) {
+    void vscode.window.showErrorMessage(
+      `Could not load platform templates: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return;
+  }
+
+  if (flows.length === 0) {
+    void vscode.window.showInformationMessage('The platform returned no file templates.');
+    return;
+  }
+
+  const dir = resolveTargetDir(workspace, resource);
+  let flowId: string | undefined;
+  let name: string | undefined;
+  let bannerError: string | null = null;
+
+  while (true) {
+    const submission = await showCreationPanel({
+      title: 'New DATAMIMIC File from Template',
+      dir,
+      flows,
+      initialFlowId: flowId,
+      initialName: name,
+      bannerError,
+    });
+    if (!submission) {
+      return;
+    }
+
+    flowId = submission.flow.id;
+    name = submission.name;
+    const request = submission.flow.toRequest(dir, submission.name, submission.values);
+
+    try {
+      const result = await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: 'Creating file on DATAMIMIC Platform…',
+          cancellable: false,
+        },
+        () => createOnPlatform(request, platform.workspaceApi, platform.uploadsApi, workspace.session),
+      );
+      if (result.kind === 'created') {
+        await openCreatedAndNotify(result.paths, workspace);
+      }
+      return;
+    } catch (error) {
+      if (
+        error instanceof PlatformException &&
+        (error.status === 412 || error.code === PlatformErrorCode.FILE_DESTINATION_EXISTS || (error.status >= 400 && error.status < 500))
+      ) {
+        bannerError = error.detail;
+        continue;
+      }
+      void vscode.window.showErrorMessage(
+        `Could not create file: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return;
+    }
+  }
+}
+
+async function runFromFileWizard(
+  platform: DatamimicPlatformService,
+  options: {
+    title: string;
+    chooserTitle: string;
+    filters: Record<string, string[]>;
+    resource?: vscode.Uri;
+    buildFlows: (source: string, dir: string, sourceProjectPath: string | null) => CreationFlow[];
+  },
+): Promise<void> {
+  const workspace = platform.activeWorkspace;
+  if (!workspace) {
+    void vscode.window.showWarningMessage('Open a synced DATAMIMIC project folder first.');
+    return;
+  }
+
+  const dir = resolveTargetDir(workspace, options.resource);
+  let source: string | null = null;
+
+  if (options.resource && options.resource.scheme === 'file') {
+    const candidate = path.resolve(options.resource.fsPath);
+    try {
+      if (fs.statSync(candidate).isFile()) {
+        const rel = workspace.folder.pathOf(candidate);
+        if (options.buildFlows(candidate, dir, rel).length > 0) {
+          source = candidate;
+        }
+      }
+    } catch {
+      // Fall through to file chooser.
+    }
+  }
+
+  if (!source) {
+    const picked = await vscode.window.showOpenDialog({
+      canSelectFiles: true,
+      canSelectFolders: false,
+      canSelectMany: false,
+      filters: options.filters,
+      title: options.chooserTitle,
+    });
+    if (!picked || picked.length === 0) {
+      return;
+    }
+    source = path.resolve(picked[0].fsPath);
+  }
+
+  await saveIfOpen(source);
+
+  const srcErr = sourceProblem(source);
+  if (srcErr) {
+    void vscode.window.showErrorMessage(srcErr);
+    return;
+  }
+
+  const sourceProjectPath = workspace.folder.pathOf(source);
+  const flows = options.buildFlows(source, dir, sourceProjectPath);
+  if (flows.length === 0) {
+    void vscode.window.showWarningMessage(`Unsupported file type: ${path.basename(source)}.`);
+    return;
+  }
+
+  let flowId: string | undefined;
+  let name: string | undefined;
+  let values: Record<string, string> | undefined;
+  let bannerError: string | null = null;
+
+  while (true) {
+    const submission = await showCreationPanel({
+      title: options.title,
+      dir,
+      flows,
+      initialFlowId: flowId,
+      initialName: name,
+      initialValues: values,
+      bannerError,
+    });
+    if (!submission) {
+      return;
+    }
+
+    flowId = submission.flow.id;
+    name = submission.name;
+    values = submission.values;
+
+    let embeddedValues: Record<string, string>;
+    try {
+      embeddedValues = withEmbeddedFiles(submission.flow.fields, submission.values);
+    } catch (error) {
+      bannerError = error instanceof Error ? error.message : String(error);
+      continue;
+    }
+
+    const request = submission.flow.toRequest(dir, submission.name, embeddedValues);
+
+    let existing: string[];
+    try {
+      existing = await existingTargets(request, platform.workspaceApi, workspace.session);
+    } catch (error) {
+      void vscode.window.showErrorMessage(
+        `Could not check existing platform files: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return;
+    }
+
+    if (existing.length > 0) {
+      const replace = await vscode.window.showWarningMessage(
+        `The platform already has these files and will replace them:\n${existing.join('\n')}`,
+        { modal: true },
+        'Replace',
+        'Back',
+      );
+      if (replace === 'Back') {
+        bannerError = null;
+        continue;
+      }
+      if (replace !== 'Replace') {
+        return;
+      }
+    }
+
+    const abort = new AbortController();
+    try {
+      const result = await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: `${options.title}: uploading and generating…`,
+          cancellable: true,
+        },
+        async (_progress, token) => {
+          token.onCancellationRequested(() => abort.abort());
+          return createOnPlatform(request, platform.workspaceApi, platform.uploadsApi, workspace.session, {
+            signal: abort.signal,
+          });
+        },
+      );
+
+      if (result.kind === 'stillRunning') {
+        void vscode.window.showInformationMessage(
+          `The platform is still running upload task ${result.taskId}. Generated files will sync automatically once it completes.`,
+        );
+        return;
+      }
+      await openCreatedAndNotify(result.paths, workspace);
+      return;
+    } catch (error) {
+      if (error instanceof CancellationError) {
+        void vscode.window.showInformationMessage(
+          'Stopped waiting. The platform continues generating files in the background and they will sync when finished.',
+        );
+        return;
+      }
+      if (error instanceof PlatformException && error.code === PlatformErrorCode.UPLOAD_GENERATE_ALREADY_RUNNING) {
+        void vscode.window.showWarningMessage(error.detail);
+        return;
+      }
+      if (error instanceof PlatformException && error.status >= 400 && error.status < 500) {
+        bannerError = error.detail;
+        continue;
+      }
+      if (error instanceof UploadFailedError) {
+        void vscode.window.showErrorMessage(
+          `Platform generation failed: ${error.message} (Some files may already have been written on the platform.)`,
+        );
+        return;
+      }
+      void vscode.window.showErrorMessage(
+        `Upload failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return;
+    }
+  }
+}
+
+/** Composition root for "DATAMIMIC: Generate Model from File…". */
+export async function generateModelFromFileCommand(
+  platform: DatamimicPlatformService,
+  resource?: vscode.Uri,
+): Promise<void> {
+  await runFromFileWizard(platform, {
+    title: 'Generate DATAMIMIC Model from File',
+    chooserTitle: 'Select a JSON, XML, or CSV source file',
+    filters: { 'Supported Data Files': ['json', 'xml', 'csv'] },
+    resource,
+    buildFlows: (source, dir, sourceProjectPath) => {
+      const sample = source.toLowerCase().endsWith('.csv') ? readTextSample(source, CSV_SAMPLE_BYTES) : '';
+      return modelFlows(source, dir, sourceProjectPath, sample);
+    },
+  });
+}
+
+/** Composition root for "DATAMIMIC: Migrate File (GWA / AMA)…". */
+export async function migrateFromFileCommand(
+  platform: DatamimicPlatformService,
+  resource?: vscode.Uri,
+): Promise<void> {
+  await runFromFileWizard(platform, {
+    title: 'DATAMIMIC Migration (GWA / AMA)',
+    chooserTitle: 'Select a GWA (.xlsm) or AMA (.ama) file',
+    filters: { 'GWA / AMA Files': ['xlsm', 'ama'] },
+    resource,
+    buildFlows: (source) => migrationFlows(source),
+  });
+}
