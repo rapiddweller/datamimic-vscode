@@ -1,0 +1,197 @@
+// DATAMIMIC for VS Code
+// Copyright (c) 2026 rapiddweller
+// SPDX-License-Identifier: MIT
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { artifactSaveTarget, artifactTarget } from '../src/core/generation/artifactTarget.js';
+import { GenerationApi, isValidArtifactPath } from '../src/core/generation/generationApi.js';
+import { GenerationRun } from '../src/core/generation/generationRun.js';
+import {
+  OPERATE_FORMATS,
+  OperateRequest,
+  operateCommand,
+  operateFormatOf,
+  renderOperateResponse,
+} from '../src/core/generation/operateRequest.js';
+import { PlatformHttp } from '../src/core/platformHttp.js';
+import { SessionService } from '../src/core/sessionService.js';
+import { FakePlatform } from './fakePlatform.js';
+
+describe('Generation runs, history, nested artifacts, task comments, and Operate API', () => {
+  let platform: FakePlatform;
+  let tempRoot: string;
+
+  beforeEach(async () => {
+    platform = new FakePlatform();
+    await platform.start();
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dm-vscode-gen-'));
+  });
+
+  afterEach(async () => {
+    await platform.stop();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  it('dispatches, observes logs/previews/nested artifacts, edits comments, stops tasks, and downloads safely', async () => {
+    platform.addProject('p-gen', 'Billing');
+    const sessions = new SessionService({ load: () => undefined, save: () => {} });
+    await sessions.initialize();
+    await sessions.login(platform.origin, platform.validEmail, platform.validPassword);
+    const api = new GenerationApi(new PlatformHttp(sessions, 'gen-client'));
+
+    const dispatch = await api.dispatch('p-gen', 'standard');
+    const run = new GenerationRun(api, 'p-gen', dispatch.taskId);
+    run.awaitVisibility();
+
+    const snap1 = await run.refresh();
+    expect(snap1.status).toBe('RUNNING');
+    expect(snap1.active).toBe(true);
+    expect(snap1.log).toContain('Starting generation');
+
+    // Finish task on platform with previews and nested artifacts
+    const fakeTask = platform.tasks.get(dispatch.taskId)!;
+    fakeTask.status = 'SUCCESS';
+    fakeTask.log += 'Done!\n';
+    fakeTask.logCompleted = true;
+    fakeTask.previews = [
+      {
+        extension: 'csv',
+        name: 'customers.csv',
+        code: {
+          columns: [{ name: 'ID', selector: 'id' }, { name: 'Name', selector: 'name' }],
+          rowData: [{ id: 1, name: 'Alice' }],
+        },
+      },
+      {
+        extension: 'json',
+        name: 'nested.json',
+        code: [{ id: 1, meta: { active: true } }],
+      },
+      {
+        extension: 'xml',
+        name: 'order.xml',
+        code: '<order id="1"/>',
+      },
+    ];
+    fakeTask.artifacts.set('xml/order 1.xml', { content: Buffer.from('<order id="1"/>'), size: '15 B' });
+
+    const snap2 = await run.refresh();
+    expect(snap2.status).toBe('SUCCESS');
+    expect(snap2.active).toBe(false);
+    expect(snap2.needsRefresh).toBe(false);
+    expect(snap2.previews).toHaveLength(3);
+    expect(snap2.previews[0].kind).toBe('table');
+    expect(snap2.previews[1].kind).toBe('text');
+    expect(snap2.previews[2].kind).toBe('text');
+
+    const artifacts = await run.artifacts();
+    expect(artifacts).toEqual([{ path: 'xml/order 1.xml', size: '15 B' }]);
+
+    // Download nested artifact & ZIP
+    const chunks: Buffer[] = [];
+    const out = new PassThrough();
+    out.on('data', (c: Buffer) => chunks.push(c));
+    await run.downloadArtifact('xml/order 1.xml', out);
+    expect(Buffer.concat(chunks).toString('utf8')).toBe('<order id="1"/>');
+
+    const zipChunks: Buffer[] = [];
+    const zipOut = new PassThrough();
+    zipOut.on('data', (c: Buffer) => zipChunks.push(c));
+    await run.downloadArtifacts(zipOut);
+    expect(Buffer.concat(zipChunks).toString('utf8')).toContain('fake-zip');
+
+    // Update & clear task comment
+    const updated = await api.updateComment('p-gen', dispatch.taskId, '  Ready for QA  ');
+    expect(updated.text).toBe('Ready for QA');
+    expect(updated.updatedBy).toBe(platform.validEmail);
+
+    const history = await api.history('p-gen', 1);
+    expect(history.tasks[0].comment.text).toBe('Ready for QA');
+
+    const cleared = await api.updateComment('p-gen', dispatch.taskId, '   ');
+    expect(cleared.text).toBeNull();
+    expect(cleared.updatedBy).toBe(platform.validEmail);
+
+    // Cancel another running task
+    const run2 = await api.dispatch('p-gen', 'infinite');
+    await api.stop(run2.taskId);
+    const obs = await api.observe('p-gen', run2.taskId);
+    expect(obs).toEqual({ kind: 'known', status: 'CANCELLED' });
+    run.close();
+  });
+
+  it('validates artifact paths and blocks symlink escapes when saving nested artifacts', async () => {
+    expect(isValidArtifactPath('xml/order.xml')).toBe(true);
+    expect(isValidArtifactPath('a/b/c.json')).toBe(true);
+    expect(isValidArtifactPath('../escape.xml')).toBe(false);
+    expect(isValidArtifactPath('xml\\order.xml')).toBe(false);
+    expect(isValidArtifactPath('xml//order.xml')).toBe(false);
+    expect(isValidArtifactPath('xml/\u0007bell.xml')).toBe(false);
+    expect(isValidArtifactPath(Array(33).fill('a').join('/'))).toBe(false);
+
+    const safeDir = path.join(tempRoot, 'downloads');
+    const outsideDir = path.join(tempRoot, 'outside');
+    fs.mkdirSync(safeDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.symlinkSync(outsideDir, path.join(safeDir, 'escape'));
+
+    expect(artifactTarget(safeDir, 'xml/order.xml')).toBe(path.join(safeDir, 'xml', 'order.xml'));
+    expect(() => artifactTarget(safeDir, 'escape/order.xml')).toThrow(/outside the chosen folder/);
+
+    const existing = path.join(safeDir, 'existing.xml');
+    fs.writeFileSync(existing, 'old');
+    expect(await artifactSaveTarget(safeDir, 'existing.xml', () => false)).toBeNull();
+    expect(await artifactSaveTarget(safeDir, 'existing.xml', () => true)).toBe(existing);
+  });
+
+  it('builds Operate API commands, validates rows, never writes tokens, and runs Operate calls', async () => {
+    const xmlFmt = operateFormatOf('xml/order.xml');
+    const jsonFmt = operateFormatOf('data/user.json');
+    expect(xmlFmt?.pathKind).toBe('XPath');
+    expect(jsonFmt?.pathKind).toBe('JSONPath');
+    expect(operateFormatOf('data/customers.csv')).toBeNull();
+
+    const setXml = OPERATE_FORMATS.xml.operations.find((o) => o.name === 'set')!;
+    const delXml = OPERATE_FORMATS.xml.operations.find((o) => o.name === 'delete')!;
+    expect(operateCommand(setXml, '/order/status', "'PAID'")).toBe("set(/order/status, 'PAID')");
+    expect(operateCommand(delXml, '/order/debug', 'ignored')).toBe('delete(/order/debug)');
+    expect(() => operateCommand(setXml, '/a,b', "'x'")).toThrow(/comma/);
+    expect(() => operateCommand(setXml, '/a', '')).toThrow(/Enter a value/);
+
+    const req = new OperateRequest('xml/order.xml', 'warn', [
+      { id: 'case_1', operations: ["set(/order/status, 'PAID')"] },
+    ]);
+    expect(req.problems()).toEqual([]);
+    expect(req.scriptProblems()).toEqual([]);
+
+    const script = req.script('https://dm.example.com', 'proj-1', 'latest');
+    expect(script).toContain("export DATAMIMIC_URL='https://dm.example.com'");
+    expect(script).toContain("export TASK_ID='latest'");
+    expect(script).toContain('Authorization: Bearer $PROJECT_TOKEN');
+    expect(script).toContain('> case_1.xml');
+
+    // Reserved & duplicate row IDs rejected for script generation
+    const badReq = new OperateRequest('xml/order.xml', 'error', [
+      { id: 'request', operations: [] },
+      { id: 'Case_1', operations: [] },
+      { id: 'case_1', operations: [] },
+    ]);
+    expect(badReq.scriptProblems().length).toBeGreaterThanOrEqual(2);
+
+    // Execute Operate call via IDE session
+    platform.addProject('p-op', 'Op');
+    const sessions = new SessionService({ load: () => undefined, save: () => {} });
+    await sessions.initialize();
+    await sessions.login(platform.origin, platform.validEmail, platform.validPassword);
+    const api = new GenerationApi(new PlatformHttp(sessions, 'op-client'));
+    const result = await api.operate('p-op', 'latest', req.body());
+    const rendered = renderOperateResponse(result);
+    expect(rendered).toContain('Task: task-latest');
+    expect(rendered).toContain('All operations applied.');
+    expect(rendered).toContain('<ok/>');
+  });
+});
