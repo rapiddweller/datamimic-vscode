@@ -1,0 +1,369 @@
+// DATAMIMIC for VS Code
+// Copyright (c) 2026 rapiddweller
+// SPDX-License-Identifier: MIT
+
+import * as vscode from 'vscode';
+import { sleep } from '../../core/asyncUtils.js';
+import {
+  type GenerationTask,
+  TASK_TYPES,
+  type TaskType,
+  isSucceededStatus,
+  isTerminalStatus,
+} from '../../core/generation/generationApi.js';
+import { GenerationRun } from '../../core/generation/generationRun.js';
+import type { EditingController } from '../editingController.js';
+import type { DatamimicPlatformService } from '../platformService.js';
+
+export type TaskTreeNode =
+  | { readonly kind: 'task'; readonly task: GenerationTask }
+  | { readonly kind: 'pager'; readonly direction: 'prev' | 'next'; readonly page: number; readonly totalPages: number }
+  | { readonly kind: 'info'; readonly label: string; readonly tooltip?: string };
+
+/** Activity Bar view displaying paginated generation task history with comments and status. */
+export class GenerationTasksProvider implements vscode.TreeDataProvider<TaskTreeNode>, vscode.Disposable {
+  private readonly changeEmitter = new vscode.EventEmitter<TaskTreeNode | undefined>();
+  public readonly onDidChangeTreeData = this.changeEmitter.event;
+
+  private page = 1;
+  private totalPages = 1;
+  private tasks: GenerationTask[] = [];
+  private loading = false;
+  private errorMessage: string | null = null;
+  private readonly disposables: vscode.Disposable[] = [];
+
+  constructor(private readonly platform: DatamimicPlatformService) {
+    this.disposables.push(
+      this.changeEmitter,
+      platform.onWorkspaceChanged(() => {
+        this.page = 1;
+        this.tasks = [];
+        this.errorMessage = null;
+        void this.refresh();
+      }),
+    );
+  }
+
+  get currentPage(): number {
+    return this.page;
+  }
+
+  async goToPage(nextPage: number): Promise<void> {
+    this.page = Math.max(1, Math.min(nextPage, Math.max(1, this.totalPages)));
+    await this.refresh();
+  }
+
+  async refresh(): Promise<void> {
+    const workspace = this.platform.activeWorkspace;
+    if (!workspace) {
+      this.tasks = [];
+      this.errorMessage = null;
+      this.changeEmitter.fire(undefined);
+      return;
+    }
+    this.loading = true;
+    this.errorMessage = null;
+    this.changeEmitter.fire(undefined);
+    try {
+      const api = this.platform.generation.boundTo(workspace.identity.origin);
+      const result = await api.history(workspace.identity.projectId, this.page);
+      this.tasks = [...result.tasks];
+      this.page = result.page;
+      this.totalPages = Math.max(1, result.totalPages);
+    } catch (error) {
+      this.errorMessage = error instanceof Error ? error.message : String(error);
+      this.platform.log(`Failed to load generation history: ${this.errorMessage}`);
+    } finally {
+      this.loading = false;
+      this.changeEmitter.fire(undefined);
+    }
+  }
+
+  getTreeItem(node: TaskTreeNode): vscode.TreeItem {
+    switch (node.kind) {
+      case 'info': {
+        const item = new vscode.TreeItem(node.label, vscode.TreeItemCollapsibleState.None);
+        item.tooltip = node.tooltip ?? node.label;
+        item.iconPath = new vscode.ThemeIcon('info');
+        return item;
+      }
+      case 'pager': {
+        const label =
+          node.direction === 'prev'
+            ? `Previous Page (${node.page}/${node.totalPages})`
+            : `Next Page (${node.page}/${node.totalPages})`;
+        const item = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.None);
+        item.iconPath = new vscode.ThemeIcon(node.direction === 'prev' ? 'chevron-left' : 'chevron-right');
+        item.command = {
+          command: node.direction === 'prev' ? 'datamimic.previousTasksPage' : 'datamimic.nextTasksPage',
+          title: label,
+        };
+        return item;
+      }
+      case 'task': {
+        const t = node.task;
+        const statusLabel = t.status ?? 'UNKNOWN';
+        const title = [statusLabel, t.name, t.taskId.slice(0, 8)].filter(Boolean).join(' · ');
+        const item = new vscode.TreeItem(title, vscode.TreeItemCollapsibleState.None);
+        const commentSnippet = t.comment.text
+          ? t.comment.text.length > 48
+            ? `${t.comment.text.slice(0, 48)}…`
+            : t.comment.text
+          : null;
+        item.description = [commentSnippet, t.queuedAt].filter(Boolean).join(' · ');
+        const tooltipLines = [
+          `Task ID: ${t.taskId}`,
+          `Status: ${statusLabel}`,
+          t.name ? `Name: ${t.name}` : null,
+          t.queuedAt ? `Queued: ${t.queuedAt}` : null,
+          t.comment.text ? `Comment: ${t.comment.text}` : null,
+          t.comment.updatedBy ? `Comment by: ${t.comment.updatedBy}` : null,
+        ].filter((line): line is string => line !== null);
+        item.tooltip = tooltipLines.join('\n');
+        item.iconPath = iconForStatus(t.status);
+        const running = !isTerminalStatus(t.status);
+        item.contextValue = running ? 'datamimicTaskRunning' : 'datamimicTask';
+        item.command = {
+          command: 'datamimic.openTaskDetails',
+          title: 'Open Generation Task',
+          arguments: [node],
+        };
+        return item;
+      }
+    }
+  }
+
+  getChildren(element?: TaskTreeNode): TaskTreeNode[] {
+    if (element || !this.platform.activeWorkspace) {
+      return [];
+    }
+    if (this.loading) {
+      return [{ kind: 'info', label: 'Loading generation tasks…' }];
+    }
+    if (this.errorMessage) {
+      return [{ kind: 'info', label: `Error: ${this.errorMessage}`, tooltip: this.errorMessage }];
+    }
+    if (this.tasks.length === 0) {
+      return [{ kind: 'info', label: 'No generation tasks yet.' }];
+    }
+
+    const items: TaskTreeNode[] = [];
+    if (this.page > 1) {
+      items.push({ kind: 'pager', direction: 'prev', page: this.page - 1, totalPages: this.totalPages });
+    }
+    for (const task of this.tasks) {
+      items.push({ kind: 'task', task });
+    }
+    if (this.page < this.totalPages) {
+      items.push({ kind: 'pager', direction: 'next', page: this.page + 1, totalPages: this.totalPages });
+    }
+    return items;
+  }
+
+  dispose(): void {
+    for (const d of this.disposables) {
+      d.dispose();
+    }
+  }
+}
+
+function iconForStatus(status: GenerationTask['status']): vscode.ThemeIcon {
+  if (!status || !isTerminalStatus(status)) {
+    return new vscode.ThemeIcon('sync~spin', new vscode.ThemeColor('charts.blue'));
+  }
+  if (isSucceededStatus(status)) {
+    return new vscode.ThemeIcon('pass', new vscode.ThemeColor('testing.iconPassed'));
+  }
+  if (status === 'CANCELLED' || status === 'DELETED') {
+    return new vscode.ThemeIcon('circle-slash', new vscode.ThemeColor('descriptionForeground'));
+  }
+  return new vscode.ThemeIcon('error', new vscode.ThemeColor('testing.iconFailed'));
+}
+
+interface DatamimicTaskDefinition extends vscode.TaskDefinition {
+  type: 'datamimic';
+  taskType: TaskType;
+}
+
+/** Native VS Code TaskProvider for running DATAMIMIC Platform generation tasks from tasks.json or Run Task. */
+export class DatamimicTaskProvider implements vscode.TaskProvider {
+  static readonly type = 'datamimic';
+
+  constructor(
+    private readonly platform: DatamimicPlatformService,
+    private readonly editing: EditingController,
+    private readonly onRunStarted: (run: GenerationRun) => void,
+  ) {}
+
+  provideTasks(): vscode.Task[] {
+    if (!this.platform.activeWorkspace) {
+      return [];
+    }
+    return TASK_TYPES.map((entry) =>
+      this.buildTask({ type: 'datamimic', taskType: entry.value }, `Generate Data (${entry.label})`),
+    );
+  }
+
+  resolveTask(task: vscode.Task): vscode.Task | undefined {
+    const def = task.definition as Partial<DatamimicTaskDefinition>;
+    if (def.type !== 'datamimic') {
+      return undefined;
+    }
+    const taskType: TaskType = TASK_TYPES.some((t) => t.value === def.taskType)
+      ? (def.taskType as TaskType)
+      : 'standard';
+    return this.buildTask({ ...def, type: 'datamimic', taskType }, task.name || `Generate Data (${taskType})`);
+  }
+
+  private buildTask(definition: DatamimicTaskDefinition, name: string): vscode.Task {
+    const execution = new vscode.CustomExecution(async () => new GenerationPseudoterminal(
+      this.platform,
+      this.editing,
+      definition.taskType,
+      this.onRunStarted,
+    ));
+    return new vscode.Task(definition, vscode.TaskScope.Workspace, name, 'DATAMIMIC', execution);
+  }
+}
+
+class GenerationPseudoterminal implements vscode.Pseudoterminal {
+  private readonly writeEmitter = new vscode.EventEmitter<string>();
+  public readonly onDidWrite = this.writeEmitter.event;
+  private readonly closeEmitter = new vscode.EventEmitter<number>();
+  public readonly onDidClose = this.closeEmitter.event;
+
+  private closed = false;
+  private run: GenerationRun | null = null;
+
+  constructor(
+    private readonly platform: DatamimicPlatformService,
+    private readonly editing: EditingController,
+    private readonly taskType: TaskType,
+    private readonly onRunStarted: (run: GenerationRun) => void,
+  ) {}
+
+  open(): void {
+    void this.execute();
+  }
+
+  close(): void {
+    this.closed = true;
+    this.run?.close();
+  }
+
+  private writeLine(text: string): void {
+    this.writeEmitter.fire(`${text.replace(/\r?\n/g, '\r\n')}\r\n`);
+  }
+
+  private async execute(): Promise<void> {
+    const workspace = this.platform.activeWorkspace;
+    if (!workspace) {
+      this.writeLine('No connected DATAMIMIC project folder in this window.');
+      this.closeEmitter.fire(1);
+      return;
+    }
+
+    try {
+      this.writeLine(`Syncing local files for "${workspace.identity.projectName}"…`);
+      const run = await prepareAndDispatchGeneration(this.platform, this.editing, this.taskType);
+      if (!run) {
+        this.writeLine('Generation cancelled before dispatch.');
+        this.closeEmitter.fire(1);
+        return;
+      }
+      this.writeLine(`Accepted task ${run.taskId}.`);
+      this.run = run;
+      this.onRunStarted(run);
+
+      let printedChars = 0;
+      while (!this.closed) {
+        const snap = await run.refresh();
+        if (snap.log.length > printedChars) {
+          this.writeEmitter.fire(snap.log.slice(printedChars).replace(/\r?\n/g, '\r\n'));
+          printedChars = snap.log.length;
+        }
+        if (!snap.needsRefresh) {
+          this.writeLine('');
+          this.writeLine(`Generation finished with status: ${snap.status ?? 'UNKNOWN'}`);
+          this.closeEmitter.fire(isSucceededStatus(snap.status) ? 0 : 1);
+          return;
+        }
+        await sleep(2_000);
+      }
+      this.closeEmitter.fire(0);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.writeLine(`Generation failed: ${detail}`);
+      this.closeEmitter.fire(1);
+    }
+  }
+}
+
+/** Shared save -> sync -> warn -> dispatch helper used by both commands and native VS Code Tasks. */
+async function prepareAndDispatchGeneration(
+  platform: DatamimicPlatformService,
+  editing: EditingController,
+  taskType: TaskType,
+): Promise<GenerationRun | null> {
+  const workspace = platform.activeWorkspace;
+  if (!workspace) {
+    throw new Error('Open a synced DATAMIMIC project folder before generating data.');
+  }
+  const notOnPlatform = await editing.flushPlatformEdits(workspace.session);
+  if (notOnPlatform.size > 0) {
+    const list = Array.from(notOnPlatform).sort().join('\n');
+    const answer = await vscode.window.showWarningMessage(
+      `These files have changes that are not on the platform, so the run would not use them:\n${list}`,
+      { modal: true },
+      'Generate Anyway',
+    );
+    if (answer !== 'Generate Anyway') {
+      return null;
+    }
+  }
+  const api = platform.generation.boundTo(workspace.identity.origin);
+  const startedAt = Date.now();
+  const dispatch = await vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Notification,
+      title: `Starting data generation for ${workspace.identity.projectName}…`,
+      cancellable: false,
+    },
+    () => api.dispatch(workspace.identity.projectId, taskType),
+  );
+  const run = new GenerationRun(api, workspace.identity.projectId, dispatch.taskId, startedAt);
+  run.awaitVisibility();
+  return run;
+}
+
+/** Interactive generation launcher for the Command Palette and sidebar toolbar. */
+export async function launchGenerationInteractive(
+  platform: DatamimicPlatformService,
+  editing: EditingController,
+  onRunStarted: (run: GenerationRun) => void,
+): Promise<void> {
+  const workspace = platform.activeWorkspace;
+  if (!workspace) {
+    void vscode.window.showWarningMessage('Open a synced DATAMIMIC project folder before generating data.');
+    return;
+  }
+
+  const picked = await vscode.window.showQuickPick(
+    TASK_TYPES.map((t) => ({ label: t.label, description: t.value, taskType: t.value })),
+    { title: `Generate Data for ${workspace.identity.projectName}`, placeHolder: 'Select a task type' },
+  );
+  if (!picked) {
+    return;
+  }
+
+  try {
+    const run = await prepareAndDispatchGeneration(platform, editing, picked.taskType);
+    if (run) {
+      onRunStarted(run);
+    }
+  } catch (error) {
+    void vscode.window.showErrorMessage(
+      `Generation failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
