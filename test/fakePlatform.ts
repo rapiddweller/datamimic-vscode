@@ -99,6 +99,8 @@ export class FakePlatform {
   public refuseDeletePaths = new Set<string>();
   public refuseMovePaths = new Set<string>();
   public lastOperateBody: string | null = null;
+  public overrideMePayload: unknown | undefined = undefined;
+  public overrideProjectsPayload: unknown | undefined = undefined;
 
   private etagCounter = 1;
   private lockCounter = 1;
@@ -349,11 +351,17 @@ export class FakePlatform {
 
     // Account
     if (method === 'GET' && pathname === '/api/v2/me') {
+      if (this.overrideMePayload !== undefined) {
+        return sendJson(res, 200, this.overrideMePayload);
+      }
       return sendJson(res, 200, { id: 42, email: this.validEmail, first_name: 'Dev', last_name: 'User' });
     }
 
     // Projects search
     if (method === 'POST' && pathname === '/api/v2/projects/search') {
+      if (this.overrideProjectsPayload !== undefined) {
+        return sendJson(res, 200, this.overrideProjectsPayload);
+      }
       const parsed = JSON.parse(rawBody.toString('utf8')) as { pagination?: { page?: number; per_page?: number } };
       const page = parsed.pagination?.page ?? 1;
       const all = Array.from(this.projects.values()).map((p) => ({ identifier: p.id, name: p.name }));

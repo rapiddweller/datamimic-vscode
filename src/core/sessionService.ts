@@ -10,10 +10,18 @@ import {
   PlatformHttp,
   PlatformOrigin,
   SESSION_COOKIE,
+  SessionExpiredException,
   orThrow,
   sendPlatformRequest,
   sessionsEqual,
 } from './platformHttp.js';
+import type { AuthSessionContext } from './platform/identity.js';
+import {
+  expectFiniteNumber,
+  expectNonEmptyString,
+  expectOptionalNullableString,
+  expectRecord,
+} from './platform/jsonDecode.js';
 
 export interface StoredSession {
   readonly origin: PlatformOrigin;
@@ -68,6 +76,7 @@ export function extractCookieValue(setCookieHeaders: string[], cookieName: strin
 export class SessionService {
   private loaded = false;
   private cached: StoredSession | null = null;
+  private epoch = 0;
 
   constructor(
     private readonly storage: SessionStorage,
@@ -81,6 +90,9 @@ export class SessionService {
     }
     const raw = await this.storage.load();
     this.cached = decodeStoredSession(raw);
+    if (this.cached) {
+      this.epoch += 1;
+    }
     this.loaded = true;
     return this.cached;
   }
@@ -90,11 +102,35 @@ export class SessionService {
     return this.cached;
   }
 
+  /** Returns an opaque authenticated session context bound to the current epoch without exposing credentials. */
+  currentContext(): AuthSessionContext | null {
+    const session = this.cached;
+    if (!session) {
+      return null;
+    }
+    const boundEpoch = this.epoch;
+    const isCurrent = (): boolean => this.epoch === boundEpoch && sessionsEqual(this.cached, session);
+    return Object.freeze({
+      epoch: boundEpoch,
+      origin: session.origin,
+      isCurrent,
+      assertCurrent(): void {
+        if (!isCurrent()) {
+          throw new SessionExpiredException();
+        }
+      },
+      runIfCurrent<T>(action: () => T): T | undefined {
+        return isCurrent() ? action() : undefined;
+      },
+    });
+  }
+
   private async store(session: StoredSession | null): Promise<void> {
     const serialized = session
       ? JSON.stringify({ origin: session.origin.value, sessionId: session.sessionId } satisfies SerializedSession)
       : undefined;
     await this.storage.save(serialized);
+    this.epoch += 1;
     this.cached = session;
     this.loaded = true;
   }
@@ -213,6 +249,13 @@ export class AccountApi {
   constructor(private readonly http: PlatformHttp) {}
 
   async me(): Promise<PlatformUser> {
-    return this.http.getJson<PlatformUser>('/api/v2/me');
+    const raw = await this.http.getJson<unknown>('/api/v2/me');
+    const obj = expectRecord(raw, 'account response');
+    return {
+      id: expectFiniteNumber(obj.id, 'account.id'),
+      email: expectNonEmptyString(obj.email, 'account.email'),
+      first_name: expectOptionalNullableString(obj.first_name, 'account.first_name'),
+      last_name: expectOptionalNullableString(obj.last_name, 'account.last_name'),
+    };
   }
 }

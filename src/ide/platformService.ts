@@ -14,6 +14,11 @@ import {
   type McpCredentialStore,
   ProjectTokensApi,
 } from '../core/mcp/mcpAccess.js';
+import {
+  type AuthSessionContext,
+  type PlatformTransportPort,
+  createFeatureTransport,
+} from '../core/platform/index.js';
 import { PlatformHttp, type PlatformOrigin } from '../core/platformHttp.js';
 import { type PlatformProject, ProjectsApi } from '../core/projectsApi.js';
 import { AccountApi, type PlatformUser, SessionService } from '../core/sessionService.js';
@@ -55,13 +60,15 @@ function sessionSecretKey(): string {
 }
 
 /**
- * Central extension service owning the platform session, APIs, active synced workspace, and diagnostics log.
+ * Transitional extension facade owning the platform session, APIs, active synced workspace, and diagnostics log.
+ * Retained while Epic #3 migrates consumers to typed module ports (removed in ARCH-11).
  */
 export class DatamimicPlatformService implements vscode.Disposable {
   public readonly output: vscode.OutputChannel;
   public readonly clientBindingId: string = `dm-vscode-${randomUUID()}`;
   public readonly sessions: SessionService;
   public readonly http: PlatformHttp;
+  public readonly transport: PlatformTransportPort;
   public readonly account: AccountApi;
   public readonly projects: ProjectsApi;
   public readonly workspaceApi: WorkspaceApi;
@@ -118,6 +125,7 @@ export class DatamimicPlatformService implements vscode.Disposable {
     );
 
     this.http = new PlatformHttp(this.sessions, this.clientBindingId);
+    this.transport = createFeatureTransport(this.http);
     this.account = new AccountApi(this.http);
     this.projects = new ProjectsApi(this.http);
     this.workspaceApi = new WorkspaceApi(this.http);
@@ -154,6 +162,11 @@ export class DatamimicPlatformService implements vscode.Disposable {
 
   get authState(): AuthState {
     return this.currentAuth;
+  }
+
+  /** Returns the current opaque authenticated session context from SessionService (no credentials exposed). */
+  currentAuthContext(): AuthSessionContext | null {
+    return this.sessions.currentContext();
   }
 
   get activeWorkspace(): ActiveWorkspace | null {
