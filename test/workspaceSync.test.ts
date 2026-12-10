@@ -187,8 +187,8 @@ describe('Workspace folder, three-way sync, locks, and live event stream', () =>
       // Local edit uploads with lease + ETag
       fs.writeFileSync(xmlLocal, '<setup count="10"/>');
       session.applyFileEvent({ kind: 'localChanged', path: 'datamimic.xml' });
-      const pending = await session.flushPending();
-      expect(pending.size).toBe(0);
+      const flushed = await session.flush();
+      expect(flushed).toEqual({ kind: 'synchronized' });
       expect(project.files.get('datamimic.xml')?.content.toString('utf8')).toBe('<setup count="10"/>');
 
       // Platform update does NOT overwrite an unsaved editor buffer
@@ -203,11 +203,15 @@ describe('Workspace folder, three-way sync, locks, and live event stream', () =>
       fs.writeFileSync(xmlLocal, '<setup count="local-conflict"/>');
       await session.syncNow();
       expect(session.getFileState('datamimic.xml').notice?.kind).toBe('conflict');
-      expect((await session.flushPending()).has('datamimic.xml')).toBe(true);
+      const blockedFlush = await session.flush();
+      expect(blockedFlush.kind).toBe('blocked');
+      if (blockedFlush.kind === 'blocked') {
+        expect(blockedFlush.issues.some((i) => i.kind === 'conflict' && i.path === 'datamimic.xml')).toBe(true);
+      }
 
       // Resolve conflict with Keep Mine -> uploads local version
       await session.resolveFileIssue({ kind: 'keepLocal', path: 'datamimic.xml' });
-      expect((await session.flushPending()).size).toBe(0);
+      expect(await session.flush()).toEqual({ kind: 'synchronized' });
       expect(session.getFileState('datamimic.xml').notice?.kind).not.toBe('conflict');
       expect(project.files.get('datamimic.xml')?.content.toString('utf8')).toBe('<setup count="local-conflict"/>');
 

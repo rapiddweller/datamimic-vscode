@@ -1,0 +1,119 @@
+// DATAMIMIC for VS Code
+// Copyright (c) 2026 rapiddweller
+// SPDX-License-Identifier: MIT
+
+import type { AuthSessionContext } from '../platform/index.js';
+import type { EditorSavePort, SyncIssue, WorkspacePort } from '../workspace/index.js';
+import type { GenerationApi, TaskType } from './generationApi.js';
+import { GenerationRun } from './generationRun.js';
+
+export type StartGenerationDecision = 'proceed' | 'cancel';
+
+export interface StartGenerationInput {
+  readonly workspace: WorkspacePort;
+  readonly auth: AuthSessionContext;
+  readonly taskType: TaskType;
+  readonly api: GenerationApi;
+  readonly currentAuthContext: () => AuthSessionContext | null;
+  readonly editorSaver?: EditorSavePort;
+  readonly flushTimeoutMs?: number;
+  readonly confirmOverride?: (issues: readonly SyncIssue[]) => Promise<StartGenerationDecision>;
+  readonly onStage?: (stage: 'flushing' | 'dispatching') => void;
+}
+
+export type StartGenerationResult =
+  | { readonly kind: 'started'; readonly run: GenerationRun; readonly taskId: string }
+  | { readonly kind: 'cancelled' }
+  | { readonly kind: 'blocked'; readonly issues: readonly SyncIssue[]; readonly overridable: boolean };
+
+/** Reports whether the user may explicitly override these flush issues with "Generate Anyway". */
+export function areIssuesOverridable(issues: readonly SyncIssue[]): boolean {
+  return issues.length > 0 && !issues.some((issue) => issue.kind === 'staleContext');
+}
+
+/** Formats sync blockers into concise human-readable lines for UI prompts and terminal logs. */
+export function describeSyncIssues(issues: readonly SyncIssue[]): string[] {
+  const lines: string[] = [];
+  for (const issue of issues) {
+    switch (issue.kind) {
+      case 'saveFailed':
+        lines.push(issue.path ? `${issue.path}: could not save (${issue.reason})` : `Could not save: ${issue.reason}`);
+        break;
+      case 'conflict':
+        lines.push(`${issue.path}: sync conflict`);
+        break;
+      case 'uploadFailed':
+        lines.push(`${issue.path}: upload failed (${issue.message})`);
+        break;
+      case 'uploadPending':
+        lines.push(`${issue.path}: upload did not finish in time`);
+        break;
+      case 'syncFailed':
+        lines.push(`Sync failed: ${issue.message}`);
+        break;
+      case 'timeout':
+        // Individual pending paths are already listed above; add summary only if none were listed.
+        if (issue.paths.length > 0 && !issues.some((i) => i.kind === 'uploadPending')) {
+          lines.push(`Upload timed out: ${issue.paths.join(', ')}`);
+        }
+        break;
+      case 'staleContext':
+        lines.push(issue.reason);
+        break;
+    }
+  }
+  return lines;
+}
+
+function isSameAuthContext(expected: AuthSessionContext, actual: AuthSessionContext | null): boolean {
+  return actual !== null && actual.epoch === expected.epoch && actual.origin.equals(expected.origin);
+}
+
+/**
+ * Shared generation start workflow for both commands and native VS Code Tasks.
+ * Flushes dirty saves and pending uploads first, refuses stale context, allows explicit user override
+ * only for overridable sync issues, and dispatches once against the bound origin and project.
+ */
+export async function startGeneration(input: StartGenerationInput): Promise<StartGenerationResult> {
+  if (!isSameAuthContext(input.auth, input.currentAuthContext())) {
+    return {
+      kind: 'blocked',
+      issues: [{ kind: 'staleContext', reason: 'Session changed before starting generation.' }],
+      overridable: false,
+    };
+  }
+
+  input.onStage?.('flushing');
+  const flushResult = await input.workspace.flush({
+    editorSaver: input.editorSaver,
+    timeoutMs: input.flushTimeoutMs,
+  });
+
+  if (flushResult.kind === 'blocked') {
+    const overridable = areIssuesOverridable(flushResult.issues);
+    if (!overridable || !input.confirmOverride) {
+      return { kind: 'blocked', issues: flushResult.issues, overridable };
+    }
+    const decision = await input.confirmOverride(flushResult.issues);
+    if (decision !== 'proceed') {
+      return { kind: 'cancelled' };
+    }
+  }
+
+  // Re-check auth context after async flush/prompt so a logout or switch never dispatches against stale state.
+  if (!isSameAuthContext(input.auth, input.currentAuthContext())) {
+    return {
+      kind: 'blocked',
+      issues: [{ kind: 'staleContext', reason: 'Session changed between flush and dispatch.' }],
+      overridable: false,
+    };
+  }
+
+  input.onStage?.('dispatching');
+  const boundApi = input.api.boundTo(input.auth.origin);
+  const startedAt = Date.now();
+  const dispatch = await boundApi.dispatch(input.workspace.project.projectId, input.taskType);
+  const run = new GenerationRun(boundApi, input.workspace.project.projectId, dispatch.taskId, startedAt);
+  run.awaitVisibility();
+  return { kind: 'started', run, taskId: dispatch.taskId };
+}

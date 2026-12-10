@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { artifactSaveTarget, artifactTarget } from '../src/core/generation/artifactTarget.js';
 import { GenerationApi, isValidArtifactPath } from '../src/core/generation/generationApi.js';
 import { GenerationRun } from '../src/core/generation/generationRun.js';
+import { startGeneration } from '../src/core/generation/startGeneration.js';
 import {
   OPERATE_FORMATS,
   OperateRequest,
@@ -19,6 +20,13 @@ import {
 } from '../src/core/generation/operateRequest.js';
 import { PlatformHttp } from '../src/core/platformHttp.js';
 import { SessionService } from '../src/core/sessionService.js';
+import {
+  LocksApi,
+  ProjectFolder,
+  WorkspaceApi,
+  type WorkspacePort,
+  WorkspaceSession,
+} from '../src/core/workspace/index.js';
 import { FakePlatform } from './fakePlatform.js';
 
 describe('Generation runs, history, nested artifacts, task comments, and Operate API', () => {
@@ -193,5 +201,170 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
     expect(rendered).toContain('Task: task-latest');
     expect(rendered).toContain('All operations applied.');
     expect(rendered).toContain('<ok/>');
+  });
+
+  it('enforces explicit save/sync precondition before generation dispatch (success, failed save, sync error, override, cancel, stale context)', async () => {
+    platform.addProject('p-pre', 'Precondition');
+    platform.putFile('p-pre', 'datamimic.xml', '<setup/>');
+
+    const sessions = new SessionService({ load: () => undefined, save: () => {} });
+    await sessions.initialize();
+    await sessions.login(platform.origin, platform.validEmail, platform.validPassword);
+    const http = new PlatformHttp(sessions, 'pre-client');
+    const api = new GenerationApi(http);
+    const folder = new ProjectFolder(path.join(tempRoot, 'pre-folder'));
+    const workspace: WorkspacePort = new WorkspaceSession(
+      'p-pre',
+      folder,
+      new WorkspaceApi(http),
+      new LocksApi(http),
+      sessions,
+      http.clientBindingId,
+      { hasUnsavedEdits: () => false, filesChanged: () => {} },
+    );
+
+    try {
+      const auth = sessions.currentContext()!;
+
+      // 1. Successful flush dispatches exactly once
+      const ok = await startGeneration({
+        workspace,
+        auth,
+        taskType: 'standard',
+        api,
+        currentAuthContext: () => sessions.currentContext(),
+        editorSaver: { saveDirtyDocuments: async () => ({ savedPaths: [], failed: [] }) },
+      });
+      expect(ok.kind).toBe('started');
+      expect(platform.tasks.size).toBe(1);
+      if (ok.kind === 'started') {
+        ok.run.close();
+      }
+
+      // 2. Failed editor save blocks normal start (no dispatch without override)
+      const saveBlocked = await startGeneration({
+        workspace,
+        auth,
+        taskType: 'standard',
+        api,
+        currentAuthContext: () => sessions.currentContext(),
+        editorSaver: {
+          saveDirtyDocuments: async () => ({
+            savedPaths: [],
+            failed: [{ path: 'datamimic.xml', reason: 'disk full' }],
+          }),
+        },
+      });
+      expect(saveBlocked.kind).toBe('blocked');
+      if (saveBlocked.kind === 'blocked') {
+        expect(saveBlocked.overridable).toBe(true);
+        expect(saveBlocked.issues.some((i) => i.kind === 'saveFailed' && i.path === 'datamimic.xml')).toBe(true);
+      }
+      expect(platform.tasks.size).toBe(1);
+
+      // 3. Failed sync (malformed tree payload) blocks flush and never reports synchronized
+      const badFolder = new ProjectFolder(path.join(tempRoot, 'pre-bad-sync'));
+      const badWorkspace: WorkspacePort = new WorkspaceSession(
+        'p-pre',
+        badFolder,
+        new WorkspaceApi(http),
+        new LocksApi(http),
+        sessions,
+        http.clientBindingId,
+        { hasUnsavedEdits: () => false, filesChanged: () => {} },
+      );
+      platform.overrideTreePayload = { project_id: 'p-pre', revision: '1', entries: 'broken' };
+      try {
+        const syncBlocked = await badWorkspace.flush();
+        expect(syncBlocked.kind).toBe('blocked');
+        if (syncBlocked.kind === 'blocked') {
+          expect(syncBlocked.issues.some((i) => i.kind === 'syncFailed')).toBe(true);
+        }
+      } finally {
+        platform.overrideTreePayload = undefined;
+        await badWorkspace.beginShutdown(true);
+      }
+
+      // 4. User cancellation on overridable blocker does not dispatch
+      const cancelled = await startGeneration({
+        workspace,
+        auth,
+        taskType: 'standard',
+        api,
+        currentAuthContext: () => sessions.currentContext(),
+        editorSaver: {
+          saveDirtyDocuments: async () => ({
+            savedPaths: [],
+            failed: [{ path: 'datamimic.xml', reason: 'read-only' }],
+          }),
+        },
+        confirmOverride: async () => 'cancel',
+      });
+      expect(cancelled).toEqual({ kind: 'cancelled' });
+      expect(platform.tasks.size).toBe(1);
+
+      // 5. Explicit user override dispatches once
+      const overridden = await startGeneration({
+        workspace,
+        auth,
+        taskType: 'standard',
+        api,
+        currentAuthContext: () => sessions.currentContext(),
+        editorSaver: {
+          saveDirtyDocuments: async () => ({
+            savedPaths: [],
+            failed: [{ path: 'datamimic.xml', reason: 'read-only' }],
+          }),
+        },
+        confirmOverride: async () => 'proceed',
+      });
+      expect(overridden.kind).toBe('started');
+      expect(platform.tasks.size).toBe(2);
+      if (overridden.kind === 'started') {
+        overridden.run.close();
+      }
+
+      // 6. Context change between flush and dispatch blocks and cannot be overridden
+      let ctx = sessions.currentContext();
+      const staleBetween = await startGeneration({
+        workspace,
+        auth,
+        taskType: 'standard',
+        api,
+        currentAuthContext: () => ctx,
+        editorSaver: {
+          saveDirtyDocuments: async () => {
+            ctx = null;
+            return { savedPaths: [], failed: [] };
+          },
+        },
+        confirmOverride: async () => 'proceed',
+      });
+      expect(staleBetween.kind).toBe('blocked');
+      if (staleBetween.kind === 'blocked') {
+        expect(staleBetween.overridable).toBe(false);
+        expect(staleBetween.issues.some((i) => i.kind === 'staleContext')).toBe(true);
+      }
+      expect(platform.tasks.size).toBe(2);
+
+      // 7. Closed workspace flush produces non-overridable staleContext
+      await workspace.beginShutdown(true);
+      const closedResult = await startGeneration({
+        workspace,
+        auth,
+        taskType: 'standard',
+        api,
+        currentAuthContext: () => sessions.currentContext(),
+        confirmOverride: async () => 'proceed',
+      });
+      expect(closedResult.kind).toBe('blocked');
+      if (closedResult.kind === 'blocked') {
+        expect(closedResult.overridable).toBe(false);
+        expect(closedResult.issues.some((i) => i.kind === 'staleContext')).toBe(true);
+      }
+      expect(platform.tasks.size).toBe(2);
+    } finally {
+      await workspace.beginShutdown(true);
+    }
   });
 });

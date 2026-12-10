@@ -138,4 +138,14 @@ describe('Architecture dependency rules', () => {
       expect(text, `${rel} must not construct WorkspaceSession directly`).not.toMatch(/\bnew\s+WorkspaceSession\b/);
     }
   });
+
+  it('generation IDE adapters do not depend on EditingController', () => {
+    const genIdeFiles = walkTsFiles(path.join(ROOT, 'src', 'ide', 'generation'));
+    expect(genIdeFiles.length).toBeGreaterThan(0);
+    for (const file of genIdeFiles) {
+      const rel = path.relative(ROOT, file);
+      const text = fs.readFileSync(file, 'utf8');
+      expect(text, `${rel} must not import editingController`).not.toMatch(/editingController/);
+    }
+  });
 });

@@ -12,8 +12,42 @@ import {
   isTerminalStatus,
 } from '../../core/generation/generationApi.js';
 import { GenerationRun } from '../../core/generation/generationRun.js';
-import type { EditingController } from '../editingController.js';
+import {
+  describeSyncIssues,
+  startGeneration,
+} from '../../core/generation/startGeneration.js';
+import type { EditorSavePort, SyncIssue } from '../../core/workspace/index.js';
 import type { DatamimicPlatformService } from '../platformService.js';
+
+const vscodeEditorSavePort: EditorSavePort = {
+  async saveDirtyDocuments(paths) {
+    const savedPaths: string[] = [];
+    const failed: Array<{ path: string; reason: string }> = [];
+    for (const doc of vscode.workspace.textDocuments) {
+      if (!doc.isDirty || doc.uri.scheme !== 'file') {
+        continue;
+      }
+      const projectPath = paths.pathOf(doc.uri.fsPath);
+      if (projectPath === null) {
+        continue;
+      }
+      try {
+        const ok = await doc.save();
+        if (ok) {
+          savedPaths.push(projectPath);
+        } else {
+          failed.push({ path: projectPath, reason: 'Document could not be saved.' });
+        }
+      } catch (error) {
+        failed.push({
+          path: projectPath,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return { savedPaths, failed };
+  },
+};
 
 export type TaskTreeNode =
   | { readonly kind: 'task'; readonly task: GenerationTask }
@@ -191,7 +225,6 @@ export class DatamimicTaskProvider implements vscode.TaskProvider {
 
   constructor(
     private readonly platform: DatamimicPlatformService,
-    private readonly editing: EditingController,
     private readonly onRunStarted: (run: GenerationRun) => void,
   ) {}
 
@@ -218,7 +251,6 @@ export class DatamimicTaskProvider implements vscode.TaskProvider {
   private buildTask(definition: DatamimicTaskDefinition, name: string): vscode.Task {
     const execution = new vscode.CustomExecution(async () => new GenerationPseudoterminal(
       this.platform,
-      this.editing,
       definition.taskType,
       this.onRunStarted,
     ));
@@ -237,7 +269,6 @@ class GenerationPseudoterminal implements vscode.Pseudoterminal {
 
   constructor(
     private readonly platform: DatamimicPlatformService,
-    private readonly editing: EditingController,
     private readonly taskType: TaskType,
     private readonly onRunStarted: (run: GenerationRun) => void,
   ) {}
@@ -265,7 +296,7 @@ class GenerationPseudoterminal implements vscode.Pseudoterminal {
 
     try {
       this.writeLine(`Syncing local files for "${workspace.identity.projectName}"…`);
-      const run = await prepareAndDispatchGeneration(this.platform, this.editing, this.taskType);
+      const run = await prepareAndDispatchGeneration(this.platform, this.taskType);
       if (!run) {
         this.writeLine('Generation cancelled before dispatch.');
         this.closeEmitter.fire(1);
@@ -299,47 +330,69 @@ class GenerationPseudoterminal implements vscode.Pseudoterminal {
   }
 }
 
+async function confirmUnsyncedOverride(issues: readonly SyncIssue[]): Promise<'proceed' | 'cancel'> {
+  const list = describeSyncIssues(issues).join('\n');
+  const answer = await vscode.window.showWarningMessage(
+    `These files have changes that are not on the platform, so the run would not use them:\n${list}`,
+    { modal: true },
+    'Generate Anyway',
+  );
+  return answer === 'Generate Anyway' ? 'proceed' : 'cancel';
+}
+
 /** Shared save -> sync -> warn -> dispatch helper used by both commands and native VS Code Tasks. */
 async function prepareAndDispatchGeneration(
   platform: DatamimicPlatformService,
-  editing: EditingController,
   taskType: TaskType,
 ): Promise<GenerationRun | null> {
   const workspace = platform.activeWorkspace;
   if (!workspace) {
     throw new Error('Open a synced DATAMIMIC project folder before generating data.');
   }
-  const notOnPlatform = await editing.flushPlatformEdits(workspace.workspace);
-  if (notOnPlatform.size > 0) {
-    const list = Array.from(notOnPlatform).sort().join('\n');
-    const answer = await vscode.window.showWarningMessage(
-      `These files have changes that are not on the platform, so the run would not use them:\n${list}`,
-      { modal: true },
-      'Generate Anyway',
-    );
-    if (answer !== 'Generate Anyway') {
-      return null;
-    }
+  const auth = platform.currentAuthContext();
+  if (!auth) {
+    throw new Error('Sign in to a DATAMIMIC Platform before generating data.');
   }
-  const api = platform.generation.boundTo(workspace.identity.origin);
-  const startedAt = Date.now();
-  const dispatch = await vscode.window.withProgress(
+
+  const outcome = await vscode.window.withProgress(
     {
       location: vscode.ProgressLocation.Notification,
       title: `Starting data generation for ${workspace.identity.projectName}…`,
       cancellable: false,
     },
-    () => api.dispatch(workspace.identity.projectId, taskType),
+    async (progress) =>
+      startGeneration({
+        workspace: workspace.workspace,
+        auth,
+        taskType,
+        api: platform.generation,
+        currentAuthContext: () => platform.currentAuthContext(),
+        editorSaver: vscodeEditorSavePort,
+        flushTimeoutMs: 15_000,
+        confirmOverride: confirmUnsyncedOverride,
+        onStage: (stage) => {
+          progress.report({
+            message:
+              stage === 'flushing'
+                ? 'Saving DATAMIMIC files to the platform…'
+                : 'Dispatching generation task…',
+          });
+        },
+      }),
   );
-  const run = new GenerationRun(api, workspace.identity.projectId, dispatch.taskId, startedAt);
-  run.awaitVisibility();
-  return run;
+
+  if (outcome.kind === 'cancelled') {
+    return null;
+  }
+  if (outcome.kind === 'blocked') {
+    throw new Error(describeSyncIssues(outcome.issues).join('; ') || 'Could not start generation.');
+  }
+  return outcome.run;
 }
 
 /** Interactive generation launcher for the Command Palette and sidebar toolbar. */
 export async function launchGenerationInteractive(
   platform: DatamimicPlatformService,
-  editing: EditingController,
   onRunStarted: (run: GenerationRun) => void,
 ): Promise<void> {
   const workspace = platform.activeWorkspace;
@@ -357,7 +410,7 @@ export async function launchGenerationInteractive(
   }
 
   try {
-    const run = await prepareAndDispatchGeneration(platform, editing, picked.taskType);
+    const run = await prepareAndDispatchGeneration(platform, picked.taskType);
     if (run) {
       onRunStarted(run);
     }

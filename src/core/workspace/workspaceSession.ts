@@ -23,6 +23,9 @@ import type {
   FileEvent,
   FileResolution,
   FileState,
+  FlushOptions,
+  FlushResult,
+  SyncIssue,
   SyncedFileRef,
   WorkspacePathMapper,
   WorkspacePort,
@@ -292,14 +295,82 @@ export class WorkspaceSession implements WorkspacePort {
     }
   }
 
-  async flushPending(timeoutMs = 15_000): Promise<ReadonlySet<string>> {
+  async flush(options: FlushOptions = {}): Promise<FlushResult> {
+    if (this.closing) {
+      return {
+        kind: 'blocked',
+        issues: [{ kind: 'staleContext', reason: 'Workspace session is closed.' }],
+      };
+    }
+
+    const issues: SyncIssue[] = [];
+    const timeoutMs = options.timeoutMs ?? 15_000;
+
+    if (options.editorSaver) {
+      try {
+        const saveResult = await options.editorSaver.saveDirtyDocuments(this.paths);
+        for (const failure of saveResult.failed) {
+          issues.push({ kind: 'saveFailed', path: failure.path, reason: failure.reason });
+        }
+        for (const savedPath of saveResult.savedPaths) {
+          if (!this.closing) {
+            this.sync.localChanged(savedPath);
+          }
+        }
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        issues.push({ kind: 'saveFailed', path: '', reason });
+      }
+    }
+
+    if (this.closing) {
+      return {
+        kind: 'blocked',
+        issues: [{ kind: 'staleContext', reason: 'Workspace session closed while saving.' }],
+      };
+    }
+
     try {
       await this.sync.syncNow();
-    } catch {
-      // Unconfirmed paths below report what did not reach the platform.
+    } catch (error) {
+      if (this.closing) {
+        return {
+          kind: 'blocked',
+          issues: [{ kind: 'staleContext', reason: 'Workspace session closed during sync.' }],
+        };
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      issues.push({ kind: 'syncFailed', message });
     }
+
     await this.sync.awaitUploads(timeoutMs);
-    return new Set<string>([...this.saver.unconfirmedPaths(), ...this.sync.conflicts()]);
+
+    if (this.closing) {
+      return {
+        kind: 'blocked',
+        issues: [{ kind: 'staleContext', reason: 'Workspace session closed while awaiting uploads.' }],
+      };
+    }
+
+    for (const conflictPath of this.sync.conflicts()) {
+      issues.push({ kind: 'conflict', path: conflictPath });
+    }
+
+    const timedOutPaths: string[] = [];
+    for (const unconfirmedPath of this.saver.unconfirmedPaths()) {
+      const uploadState = this.saver.state(unconfirmedPath);
+      if (uploadState.kind === 'failed') {
+        issues.push({ kind: 'uploadFailed', path: unconfirmedPath, message: uploadState.message });
+      } else {
+        issues.push({ kind: 'uploadPending', path: unconfirmedPath });
+        timedOutPaths.push(unconfirmedPath);
+      }
+    }
+    if (timedOutPaths.length > 0) {
+      issues.push({ kind: 'timeout', paths: timedOutPaths });
+    }
+
+    return issues.length === 0 ? { kind: 'synchronized' } : { kind: 'blocked', issues };
   }
 
   isFileSynced(projectPath: string): boolean {

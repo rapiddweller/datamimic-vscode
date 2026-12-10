@@ -45,7 +45,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     void tasksProvider.refresh();
   };
 
-  const taskProvider = new DatamimicTaskProvider(platform, editing, (run) => openRun(run));
+  const taskProvider = new DatamimicTaskProvider(platform, (run) => openRun(run));
 
   context.subscriptions.push(
     platform,
@@ -139,7 +139,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
 
     vscode.commands.registerCommand('datamimic.generateData', async () => {
-      await launchGenerationInteractive(platform, editing, (run) => openRun(run));
+      await launchGenerationInteractive(platform, (run) => openRun(run));
     }),
 
     vscode.commands.registerCommand('datamimic.refreshTasks', async () => {
