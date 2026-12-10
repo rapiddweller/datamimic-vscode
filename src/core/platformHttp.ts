@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Writable } from 'node:stream';
 import WebSocket from 'ws';
+import type { AuthSessionContext } from './platform/identity.js';
 import type { SessionService, StoredSession } from './sessionService.js';
 
 export const SESSION_COOKIE = 'datamimic_session';
@@ -405,6 +406,12 @@ export class PlatformHttp {
       throw new Error('The DATAMIMIC session is connected to another platform.');
     }
     return new PlatformHttp(this.sessions, this.clientBindingId, origin, session);
+  }
+
+  /** Pins transport calls to the authenticated session epoch represented by [context]. */
+  forContext(context: AuthSessionContext): PlatformHttp {
+    context.assertCurrent();
+    return this.pinnedTo(context.origin);
   }
 
   assertCurrentSession(): void {

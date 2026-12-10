@@ -4,15 +4,20 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  AccountApi,
   PlatformErrorCode,
   PlatformException,
-  PlatformHttp,
   PlatformOrigin,
+  ProjectsApi,
   SessionExpiredException,
-} from '../src/core/platformHttp.js';
+  SessionService,
+  createFeatureTransport,
+  createProjectRef,
+  parseProjectId,
+  projectRefsEqual,
+} from '../src/core/platform/index.js';
+import { PlatformHttp } from '../src/core/platformHttp.js';
 import { parsePlatformInstant } from '../src/core/platformTime.js';
-import { ProjectsApi } from '../src/core/projectsApi.js';
-import { AccountApi, SessionService } from '../src/core/sessionService.js';
 import { FakePlatform } from './fakePlatform.js';
 
 describe('Session, Origin, and Projects API', () => {
@@ -103,5 +108,72 @@ describe('Session, Origin, and Projects API', () => {
         err.code === PlatformErrorCode.AUTH_ORIGIN_FORBIDDEN &&
         err.detail.includes('localhost and 127.0.0.1'),
     );
+  });
+
+  it('distinguishes same project ID on different origins and rejects invalid project IDs', () => {
+    const a = createProjectRef(PlatformOrigin.parse('https://alpha.example.com'), 'proj-1');
+    const b = createProjectRef(PlatformOrigin.parse('https://beta.example.com'), 'proj-1');
+    const aSame = createProjectRef(PlatformOrigin.parse('https://ALPHA.example.com:443/'), 'proj-1');
+
+    expect(projectRefsEqual(a, b)).toBe(false);
+    expect(projectRefsEqual(a, aSame)).toBe(true);
+    expect(projectRefsEqual(a, null)).toBe(false);
+    expect(projectRefsEqual(null, null)).toBe(true);
+
+    expect(() => parseProjectId('')).toThrow();
+    expect(() => parseProjectId('   ')).toThrow();
+    expect(() => parseProjectId('a/b')).toThrow();
+    expect(() => parseProjectId('..')).toThrow();
+  });
+
+  it('invalidates bound session contexts and deferred transport calls on replacement, expiry, and logout', async () => {
+    const sessions = new SessionService({ load: () => undefined, save: () => {} });
+    await sessions.initialize();
+    expect(sessions.currentContext()).toBeNull();
+
+    await sessions.login(platform.origin, platform.validEmail, platform.validPassword);
+    const ctx1 = sessions.currentContext()!;
+    expect(ctx1).not.toBeNull();
+    expect(ctx1.isCurrent()).toBe(true);
+    expect(Object.keys(ctx1)).not.toContain('sessionId');
+    expect(JSON.stringify(ctx1)).not.toContain(sessions.current()!.sessionId);
+
+    const transport = createFeatureTransport(new PlatformHttp(sessions, 'binding-ctx'));
+    const pinned1 = transport.forContext(ctx1);
+    expect((await new AccountApi(pinned1).me()).email).toBe(platform.validEmail);
+
+    // Replacing session invalidates ctx1 and blocks deferred requests and stale publication
+    await sessions.login(platform.origin, platform.validEmail, platform.validPassword);
+    const ctx2 = sessions.currentContext()!;
+    expect(ctx2.epoch).toBeGreaterThan(ctx1.epoch);
+    expect(ctx1.isCurrent()).toBe(false);
+    expect(() => ctx1.assertCurrent()).toThrow(SessionExpiredException);
+
+    let publishedStale = false;
+    expect(ctx1.runIfCurrent(() => { publishedStale = true; return 1; })).toBeUndefined();
+    expect(publishedStale).toBe(false);
+    await expect(new AccountApi(pinned1).me()).rejects.toBeInstanceOf(SessionExpiredException);
+    expect(() => transport.forContext(ctx1)).toThrow(SessionExpiredException);
+
+    // Logout invalidates ctx2
+    await sessions.logout();
+    expect(ctx2.isCurrent()).toBe(false);
+  });
+
+  it('rejects malformed account and project search responses at the boundary', async () => {
+    const sessions = new SessionService({ load: () => undefined, save: () => {} });
+    await sessions.initialize();
+    await sessions.login(platform.origin, platform.validEmail, platform.validPassword);
+    const http = new PlatformHttp(sessions, 'binding-malformed');
+
+    platform.overrideMePayload = { id: 'not-a-number', email: '' };
+    await expect(new AccountApi(http).me()).rejects.toThrow(/Invalid account/);
+
+    platform.overrideMePayload = undefined;
+    platform.overrideProjectsPayload = { data: [{ identifier: '', name: 123 }], meta: { pagination: {} } };
+    await expect(new ProjectsApi(http).list()).rejects.toThrow(/Invalid project/);
+
+    platform.overrideProjectsPayload = { data: 'not-an-array', meta: { pagination: {} } };
+    await expect(new ProjectsApi(http).list()).rejects.toThrow(/Invalid project search data/);
   });
 });
