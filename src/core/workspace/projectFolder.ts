@@ -45,6 +45,11 @@ export class FolderClaimFailedError extends FolderClaimError {
   }
 }
 
+export type StoredIdentityResult =
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'valid'; readonly identity: FolderIdentity }
+  | { readonly kind: 'invalid'; readonly reason: string };
+
 /** The platform version a local file was downloaded or uploaded as. */
 export interface FileBase {
   readonly etag: string;
@@ -187,34 +192,121 @@ export class ProjectFolder {
 
   /** Writes the first identity while the caller owns this folder's sync claim. */
   initializeIdentity(identity: FolderIdentity): void {
-    const existing = this.identity();
-    if (!existing) {
-      if (this.hasIdentityEntry()) {
-        throw new Error(`${this.root} has no usable DATAMIMIC identity.`);
-      }
+    const stored = this.readStoredIdentity();
+    if (stored.kind === 'invalid') {
+      throw new Error(`${this.root} has an invalid DATAMIMIC identity: ${stored.reason}`);
+    }
+    if (stored.kind === 'missing') {
       this.writeIdentity(identity);
-    } else if (!existing.origin.equals(identity.origin) || existing.projectId !== identity.projectId) {
+    } else if (!stored.identity.origin.equals(identity.origin) || stored.identity.projectId !== identity.projectId) {
       throw new Error(`${this.root} belongs to another DATAMIMIC project.`);
     }
   }
 
-  identity(): FolderIdentity | null {
+  /** Reads and validates `.datamimic/workspace.json`, distinguishing missing from corrupt metadata. */
+  readStoredIdentity(): StoredIdentityResult {
+    if (!this.hasIdentityEntry()) {
+      return { kind: 'missing' };
+    }
     if (!this.hasSafeIdentityFile()) {
-      return null;
+      return { kind: 'invalid', reason: 'Identity file or metadata directory is not a safe regular file.' };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(this.identityFile, 'utf8'));
+    } catch {
+      return { kind: 'invalid', reason: 'Identity file is not valid JSON.' };
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return { kind: 'invalid', reason: 'Identity file must be a JSON object.' };
+    }
+    const obj = parsed as Record<string, unknown>;
+    if (typeof obj.origin !== 'string' || obj.origin.trim() === '') {
+      return { kind: 'invalid', reason: 'Identity file is missing a valid origin.' };
+    }
+    if (typeof obj.project_id !== 'string' || obj.project_id.trim() === '') {
+      return { kind: 'invalid', reason: 'Identity file is missing a valid project_id.' };
+    }
+    if (typeof obj.project_name !== 'string' || obj.project_name.trim() === '') {
+      return { kind: 'invalid', reason: 'Identity file is missing a valid project_name.' };
     }
     try {
-      const parsed = JSON.parse(fs.readFileSync(this.identityFile, 'utf8')) as Partial<SerializedFolderIdentity>;
-      if (!parsed.origin || !parsed.project_id || !parsed.project_name) {
-        return null;
-      }
       return {
-        origin: PlatformOrigin.parse(parsed.origin),
-        projectId: parsed.project_id,
-        projectName: parsed.project_name,
+        kind: 'valid',
+        identity: {
+          origin: PlatformOrigin.parse(obj.origin),
+          projectId: obj.project_id,
+          projectName: obj.project_name,
+        },
       };
-    } catch {
-      return null;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return { kind: 'invalid', reason: `Invalid origin in identity file: ${detail}` };
     }
+  }
+
+  /** Validates `.datamimic/state.json` when present so corrupt sync metadata fails clearly before activation. */
+  validateSyncMetadata(): void {
+    try {
+      if (fs.lstatSync(this.metaDir).isSymbolicLink()) {
+        throw new Error(`${this.root} metadata directory must not be a symbolic link.`);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return;
+      }
+      throw error;
+    }
+
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(this.basesFile);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return;
+      }
+      throw error;
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new Error(`${this.root} sync metadata file is not a regular file.`);
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(this.basesFile, 'utf8'));
+    } catch {
+      throw new Error(`${this.root} sync metadata (.datamimic/state.json) is not valid JSON.`);
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new Error(`${this.root} sync metadata (.datamimic/state.json) must be a JSON object.`);
+    }
+    const files = (parsed as Record<string, unknown>).files;
+    if (files === undefined) {
+      return;
+    }
+    if (typeof files !== 'object' || files === null || Array.isArray(files)) {
+      throw new Error(`${this.root} sync metadata "files" must be an object.`);
+    }
+    for (const [key, entry] of Object.entries(files as Record<string, unknown>)) {
+      if (!key || !key.split('/').every(DocumentRef.isValidSegment)) {
+        throw new Error(`${this.root} sync metadata contains an invalid file path: ${key}`);
+      }
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        throw new Error(`${this.root} sync metadata entry for ${key} must be an object.`);
+      }
+      const record = entry as Record<string, unknown>;
+      if (typeof record.etag !== 'string' || record.etag.length === 0) {
+        throw new Error(`${this.root} sync metadata entry for ${key} is missing a valid etag.`);
+      }
+      if (typeof record.sha256 !== 'string' || record.sha256.length === 0) {
+        throw new Error(`${this.root} sync metadata entry for ${key} is missing a valid sha256.`);
+      }
+    }
+  }
+
+  identity(): FolderIdentity | null {
+    const stored = this.readStoredIdentity();
+    return stored.kind === 'valid' ? stored.identity : null;
   }
 
   writeIdentity(identity: FolderIdentity): void {
@@ -480,10 +572,32 @@ export class FileBases {
 
   private load(): Map<string, FileBase> {
     try {
-      const parsed = JSON.parse(fs.readFileSync(this.folder.basesFile, 'utf8')) as {
-        files?: Record<string, FileBase>;
-      };
-      return new Map(Object.entries(parsed.files ?? {}));
+      const stat = fs.lstatSync(this.folder.basesFile);
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        return new Map();
+      }
+      const parsed = JSON.parse(fs.readFileSync(this.folder.basesFile, 'utf8')) as unknown;
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        return new Map();
+      }
+      const files = (parsed as Record<string, unknown>).files;
+      if (typeof files !== 'object' || files === null || Array.isArray(files)) {
+        return new Map();
+      }
+      const result = new Map<string, FileBase>();
+      for (const [key, entry] of Object.entries(files as Record<string, unknown>)) {
+        if (!key || !key.split('/').every(DocumentRef.isValidSegment)) {
+          continue;
+        }
+        if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+          continue;
+        }
+        const record = entry as Record<string, unknown>;
+        if (typeof record.etag === 'string' && record.etag.length > 0 && typeof record.sha256 === 'string' && record.sha256.length > 0) {
+          result.set(key, { etag: record.etag, sha256: record.sha256 });
+        }
+      }
+      return result;
     } catch {
       return new Map();
     }

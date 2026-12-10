@@ -16,6 +16,7 @@ export {
   FolderInUseError,
   ProjectFolder,
   type FolderIdentity,
+  type StoredIdentityResult,
   type SyncClaim,
 } from './projectFolder.js';
 export { type LocalEditor } from './projectSync.js';
@@ -38,6 +39,16 @@ export {
   type WorkspacePathMapper,
   type WorkspacePort,
 } from './workspacePort.js';
+export {
+  WorkspaceManager,
+  type ConnectedWorkspace,
+  type DetectedProjectFolder,
+  type PreparedProjectFolder,
+  type WorkspaceManagerOptions,
+  type WorkspaceManagerUpdateListener,
+  type WorkspaceState,
+  type WorkspaceStateListener,
+} from './workspaceManager.js';
 export {
   WorkspaceSession,
   type FileNotice,

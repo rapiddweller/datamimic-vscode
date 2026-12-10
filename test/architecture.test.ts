@@ -128,4 +128,14 @@ describe('Architecture dependency rules', () => {
       );
     }
   });
+
+  it('IDE adapters delegate workspace claim and session lifecycle to WorkspaceManager', () => {
+    const ideFiles = walkTsFiles(path.join(ROOT, 'src', 'ide'));
+    for (const file of ideFiles) {
+      const rel = path.relative(ROOT, file);
+      const text = fs.readFileSync(file, 'utf8');
+      expect(text, `${rel} must not call claimForSync directly`).not.toMatch(/\.claimForSync\s*\(/);
+      expect(text, `${rel} must not construct WorkspaceSession directly`).not.toMatch(/\bnew\s+WorkspaceSession\b/);
+    }
+  });
 });

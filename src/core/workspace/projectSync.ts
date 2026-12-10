@@ -170,7 +170,7 @@ export class ProjectSync {
         await this.pass();
       } catch (error) {
         if (error instanceof CancellationError) {
-          throw error;
+          return;
         }
         // Offline or signed out: the next change or reconnect runs another pass.
       } finally {
