@@ -110,4 +110,22 @@ describe('Architecture dependency rules', () => {
       expect(mcpSrc).toContain(`'${provider.id}'`);
     }
   });
+
+  it('production consumers outside src/core/workspace use only the workspace index and never access session internals', () => {
+    const workspaceDir = path.join(ROOT, 'src', 'core', 'workspace');
+    const allSrcFiles = walkTsFiles(path.join(ROOT, 'src'));
+    for (const file of allSrcFiles) {
+      if (file.startsWith(workspaceDir)) {
+        continue;
+      }
+      const rel = path.relative(ROOT, file);
+      const text = fs.readFileSync(file, 'utf8');
+      expect(text, `${rel} must import Workspace APIs via core/workspace/index.js`).not.toMatch(
+        /from\s+['"][^'"]*workspace\/(?!index\.js['"])[^'"]+['"]/,
+      );
+      expect(text, `${rel} must not access internal workspace collaborators`).not.toMatch(
+        /\.session\.(sync|locks|saver|bases|folder)\b/,
+      );
+    }
+  });
 });

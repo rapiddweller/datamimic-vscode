@@ -5,10 +5,16 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { UploadFailure } from '../core/workspace/fileSaver.js';
-import { type OwnerRelation, StreamState } from '../core/workspace/workspaceEvents.js';
-import type { FileNotice, WorkspaceSession, WorkspaceUpdate } from '../core/workspace/workspaceSession.js';
-import type { ActiveWorkspace, DatamimicPlatformService, SyncedFileRef } from './platformService.js';
+import {
+  type FileNotice,
+  type OwnerRelation,
+  StreamState,
+  type SyncedFileRef,
+  UploadFailure,
+  type WorkspacePort,
+  type WorkspaceUpdate,
+} from '../core/workspace/index.js';
+import type { ActiveWorkspace, DatamimicPlatformService } from './platformService.js';
 
 function ownerText(ownerName: string | null, relation: OwnerRelation): string {
   switch (relation) {
@@ -101,7 +107,7 @@ export class EditingController
     this.missingPromptKey = '';
 
     if (workspace) {
-      const pattern = new vscode.RelativePattern(workspace.folder.root, '**/*');
+      const pattern = new vscode.RelativePattern(workspace.paths.root, '**/*');
       const watcher = vscode.workspace.createFileSystemWatcher(pattern);
       watcher.onDidCreate((uri) => this.onFsChanged(uri, 'create'));
       watcher.onDidChange((uri) => this.onFsChanged(uri, 'change'));
@@ -146,23 +152,23 @@ export class EditingController
     const nowShown = new Set<string>();
     for (const editor of vscode.window.visibleTextEditors) {
       const ref = this.platform.syncedFile(editor.document.uri);
-      if (ref && ref.session === workspace.session) {
+      if (ref && ref.project.projectId === workspace.project.projectId) {
         nowShown.add(ref.path);
-        if (!this.shownPaths.has(ref.path) && !workspace.session.isReadOnly(ref.path)) {
-          workspace.session.editorShown(ref.path);
+        if (!this.shownPaths.has(ref.path)) {
+          workspace.workspace.applyFileEvent({ kind: 'visible', path: ref.path });
         }
       }
     }
 
     for (const prev of this.shownPaths) {
       if (!nowShown.has(prev)) {
-        const local = workspace.folder.resolve(prev);
+        const local = workspace.paths.resolve(prev);
         const dirty =
           local !== null &&
           vscode.workspace.textDocuments.some(
             (doc) => doc.uri.scheme === 'file' && path.resolve(doc.uri.fsPath) === local && doc.isDirty,
           );
-        workspace.session.editorHidden(prev, dirty);
+        workspace.workspace.applyFileEvent({ kind: 'hidden', path: prev, unsavedEdits: dirty });
       }
     }
 
@@ -174,54 +180,62 @@ export class EditingController
   }
 
   private onDocumentClosed(doc: vscode.TextDocument): void {
+    const active = this.platform.activeWorkspace;
     const ref = this.platform.syncedFile(doc.uri);
-    if (!ref) {
+    if (!active || !ref) {
       return;
     }
     this.shownPaths.delete(ref.path);
-    ref.session.editorHidden(ref.path, false);
+    active.workspace.applyFileEvent({ kind: 'hidden', path: ref.path, unsavedEdits: false });
     this.updateStatusBar();
   }
 
   private onWillSave(event: vscode.TextDocumentWillSaveEvent): void {
+    const active = this.platform.activeWorkspace;
     const ref = this.platform.syncedFile(event.document.uri);
-    if (!ref) {
+    if (!active || !ref) {
       return;
     }
-    if (ref.session.isReadOnly(ref.path)) {
+    const state = active.workspace.getFileState(ref.path);
+    if (state.readOnly) {
       void vscode.window.showWarningMessage(
         `${ref.path} is shared from a global project and is read-only on the platform.`,
       );
       return;
     }
-    const access = ref.session.locks.access(ref.path);
-    if (access.kind === 'lockedBy') {
+    if (state.access.kind === 'lockedBy') {
+      const { ownerName, relation, generation } = state.access;
       void vscode.window
         .showWarningMessage(
-          `${ref.path} is locked by ${ownerText(access.ownerName, access.relation)}. Saved locally only until the lock is taken over.`,
+          `${ref.path} is locked by ${ownerText(ownerName, relation)}. Saved locally only until the lock is taken over.`,
           'Take Over…',
         )
         .then((choice) => {
           if (choice === 'Take Over…') {
-            void this.takeOverLock(ref, access.ownerName, access.relation, access.generation);
+            void this.takeOverLock(ref, ownerName, relation, generation);
           }
         });
-    } else if (access.kind === 'acquiring') {
-      ref.session.locks.requestLease(ref.path);
+    } else if (state.access.kind === 'acquiring') {
+      active.workspace.requestLeaseIfNeeded(ref.path);
     }
   }
 
   private onDocumentSaved(doc: vscode.TextDocument): void {
+    const active = this.platform.activeWorkspace;
     const ref = this.platform.syncedFile(doc.uri);
-    if (!ref) {
+    if (!active || !ref) {
       return;
     }
     this.markIdeMutation(ref.localPath);
-    ref.session.sync.localChanged(ref.path);
+    active.workspace.applyFileEvent({ kind: 'localChanged', path: ref.path });
     this.refreshUi();
   }
 
   private onIdeFilesCreated(files: readonly vscode.Uri[]): void {
+    const active = this.platform.activeWorkspace;
+    if (!active) {
+      return;
+    }
     for (const uri of files) {
       const ref = this.platform.syncedFile(uri);
       if (!ref) {
@@ -230,9 +244,9 @@ export class EditingController
       this.markIdeMutation(ref.localPath);
       try {
         if (fs.statSync(ref.localPath).isDirectory()) {
-          ref.session.sync.directoryCreated(ref.path);
+          active.workspace.applyFileEvent({ kind: 'directoryCreated', path: ref.path });
         } else {
-          ref.session.sync.localChanged(ref.path);
+          active.workspace.applyFileEvent({ kind: 'localChanged', path: ref.path });
         }
       } catch {
         // Ignore vanished path.
@@ -241,17 +255,25 @@ export class EditingController
   }
 
   private onIdeFilesDeleted(files: readonly vscode.Uri[]): void {
+    const active = this.platform.activeWorkspace;
+    if (!active) {
+      return;
+    }
     for (const uri of files) {
       const ref = this.platform.syncedFile(uri);
       if (!ref) {
         continue;
       }
       this.markIdeMutation(ref.localPath);
-      ref.session.sync.deleted(ref.path);
+      active.workspace.applyFileEvent({ kind: 'deleted', path: ref.path });
     }
   }
 
   private onIdeFilesRenamed(files: readonly { oldUri: vscode.Uri; newUri: vscode.Uri }[]): void {
+    const active = this.platform.activeWorkspace;
+    if (!active) {
+      return;
+    }
     for (const { oldUri, newUri } of files) {
       const from = this.platform.syncedFile(oldUri);
       const to = this.platform.syncedFile(newUri);
@@ -261,18 +283,18 @@ export class EditingController
       if (to) {
         this.markIdeMutation(to.localPath);
       }
-      if (from && to && from.session === to.session) {
-        from.session.sync.moved(from.path, to.path);
+      if (from && to && from.project.projectId === to.project.projectId) {
+        active.workspace.applyFileEvent({ kind: 'moved', from: from.path, to: to.path });
       } else {
         if (from) {
-          from.session.sync.deleted(from.path);
+          active.workspace.applyFileEvent({ kind: 'deleted', path: from.path });
         }
         if (to) {
           try {
             if (fs.statSync(to.localPath).isDirectory()) {
-              to.session.sync.directoryCreated(to.path);
+              active.workspace.applyFileEvent({ kind: 'directoryCreated', path: to.path });
             } else {
-              to.session.sync.localChanged(to.path);
+              active.workspace.applyFileEvent({ kind: 'localChanged', path: to.path });
             }
           } catch {
             // Ignore vanished target.
@@ -283,8 +305,9 @@ export class EditingController
   }
 
   private onFsChanged(uri: vscode.Uri, kind: 'create' | 'change' | 'delete'): void {
+    const active = this.platform.activeWorkspace;
     const ref = this.platform.syncedFile(uri);
-    if (!ref) {
+    if (!active || !ref) {
       return;
     }
     if (this.wasRecentIdeMutation(ref.localPath)) {
@@ -292,16 +315,16 @@ export class EditingController
     }
     if (kind === 'delete') {
       // External deletion: reconcile reports missing files and asks before deleting on the platform.
-      ref.session.sync.requestSync();
+      active.workspace.applyFileEvent({ kind: 'externalChange' });
     } else {
       try {
         if (fs.statSync(ref.localPath).isDirectory()) {
-          ref.session.sync.requestSync();
+          active.workspace.applyFileEvent({ kind: 'externalChange' });
         } else {
-          ref.session.sync.localChanged(ref.path);
+          active.workspace.applyFileEvent({ kind: 'localChanged', path: ref.path });
         }
       } catch {
-        ref.session.sync.requestSync();
+        active.workspace.applyFileEvent({ kind: 'externalChange' });
       }
     }
   }
@@ -341,7 +364,7 @@ export class EditingController
     );
     if (choice === 'Restore') {
       try {
-        await workspace.session.sync.restoreMissing(sorted);
+        await workspace.workspace.resolveFileIssue({ kind: 'restoreMissing', paths: sorted });
       } catch (error) {
         void vscode.window.showErrorMessage(`Restore failed: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -353,7 +376,7 @@ export class EditingController
       );
       if (confirm === 'Delete on Platform') {
         try {
-          await workspace.session.sync.deleteMissing(sorted);
+          await workspace.workspace.resolveFileIssue({ kind: 'deleteMissing', paths: sorted });
         } catch (error) {
           void vscode.window.showErrorMessage(
             `Delete failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -366,12 +389,14 @@ export class EditingController
   // --- CodeLens top-of-file banner ---
 
   provideCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {
+    const active = this.platform.activeWorkspace;
     const ref = this.platform.syncedFile(document.uri);
-    if (!ref) {
+    if (!active || !ref) {
       return [];
     }
     const top = new vscode.Range(0, 0, 0, 0);
-    if (ref.session.isReadOnly(ref.path)) {
+    const state = active.workspace.getFileState(ref.path);
+    if (state.readOnly) {
       return [
         new vscode.CodeLens(top, {
           title: 'DATAMIMIC: Shared from a global project (read-only)',
@@ -379,11 +404,10 @@ export class EditingController
         }),
       ];
     }
-    const notice = ref.session.notice(ref.path);
-    if (!notice) {
+    if (!state.notice) {
       return [];
     }
-    return this.lensesForNotice(top, ref, notice);
+    return this.lensesForNotice(top, ref, state.notice);
   }
 
   private lensesForNotice(range: vscode.Range, ref: SyncedFileRef, notice: FileNotice): vscode.CodeLens[] {
@@ -450,14 +474,16 @@ export class EditingController
   // --- Explorer FileDecorationProvider ---
 
   provideFileDecoration(uri: vscode.Uri): vscode.FileDecoration | undefined {
+    const active = this.platform.activeWorkspace;
     const ref = this.platform.syncedFile(uri);
-    if (!ref) {
+    if (!active || !ref) {
       return undefined;
     }
-    if (ref.session.isReadOnly(ref.path)) {
+    const state = active.workspace.getFileState(ref.path);
+    if (state.readOnly) {
       return new vscode.FileDecoration('RO', 'Shared from a global DATAMIMIC project (read-only)');
     }
-    const notice = ref.session.notice(ref.path);
+    const notice = state.notice;
     if (!notice) {
       return undefined;
     }
@@ -494,12 +520,13 @@ export class EditingController
   // --- Commands ---
 
   async keepLocalVersion(localPath?: string): Promise<void> {
+    const active = this.platform.activeWorkspace;
     const ref = this.resolveTargetRef(localPath);
-    if (!ref) {
+    if (!active || !ref) {
       return;
     }
     try {
-      await ref.session.sync.keepLocalVersion(ref.path);
+      await active.workspace.resolveFileIssue({ kind: 'keepLocal', path: ref.path });
       this.refreshUi();
     } catch (error) {
       void vscode.window.showErrorMessage(
@@ -509,12 +536,13 @@ export class EditingController
   }
 
   async usePlatformVersion(localPath?: string): Promise<void> {
+    const active = this.platform.activeWorkspace;
     const ref = this.resolveTargetRef(localPath);
-    if (!ref) {
+    if (!active || !ref) {
       return;
     }
     try {
-      await ref.session.sync.usePlatformVersion(ref.path);
+      await active.workspace.resolveFileIssue({ kind: 'usePlatform', path: ref.path });
       await vscode.commands.executeCommand('workbench.action.files.revert');
       this.refreshUi();
     } catch (error) {
@@ -525,20 +553,22 @@ export class EditingController
   }
 
   async retryUpload(localPath?: string): Promise<void> {
+    const active = this.platform.activeWorkspace;
     const ref = this.resolveTargetRef(localPath);
-    if (!ref) {
+    if (!active || !ref) {
       return;
     }
-    ref.session.saver.retry(ref.path);
+    await active.workspace.resolveFileIssue({ kind: 'retryUpload', path: ref.path });
     this.refreshUi();
   }
 
   async takeOverLockFromCommand(localPath?: string): Promise<void> {
+    const active = this.platform.activeWorkspace;
     const ref = this.resolveTargetRef(localPath);
-    if (!ref) {
+    if (!active || !ref) {
       return;
     }
-    const notice = ref.session.notice(ref.path);
+    const notice = active.workspace.getFileState(ref.path).notice;
     if (!notice || notice.kind !== 'lockedBy') {
       void vscode.window.showInformationMessage(`${ref.path} is not locked by another client.`);
       return;
@@ -552,6 +582,10 @@ export class EditingController
     relation: OwnerRelation,
     generation: string,
   ): Promise<void> {
+    const active = this.platform.activeWorkspace;
+    if (!active || active.project.projectId !== ref.project.projectId) {
+      return;
+    }
     const answer = await vscode.window.showWarningMessage(
       `${ownerText(ownerName, relation)} holds the edit lock for ${path.basename(ref.path)}. Taking it over discards their changes that are not saved to the platform yet.`,
       { modal: true },
@@ -561,8 +595,7 @@ export class EditingController
       return;
     }
     try {
-      await ref.session.takeOver(ref.path, generation);
-      ref.session.sync.requestSync();
+      await active.workspace.resolveFileIssue({ kind: 'takeOverLock', path: ref.path, generation });
       this.refreshUi();
     } catch (error) {
       void vscode.window.showErrorMessage(
@@ -572,12 +605,13 @@ export class EditingController
   }
 
   async showActiveFileActions(): Promise<void> {
+    const active = this.platform.activeWorkspace;
     const ref = this.resolveTargetRef();
-    if (!ref) {
+    if (!active || !ref) {
       return;
     }
     const items: Array<vscode.QuickPickItem & { action: () => Promise<void> | void }> = [];
-    const notice = ref.session.notice(ref.path);
+    const notice = active.workspace.getFileState(ref.path).notice;
 
     if (notice?.kind === 'conflict') {
       items.push(
@@ -604,15 +638,14 @@ export class EditingController
     } else if (notice?.kind === 'liveUpdatesDown') {
       items.push({
         label: '$(plug) Reconnect live updates',
-        action: () => ref.session.start(),
+        action: () => active.workspace.reconnect(),
       });
     }
 
     items.push({
       label: '$(sync) Sync project now',
       action: async () => {
-        await ref.session.refreshTree();
-        await ref.session.sync.syncNow();
+        await active.workspace.refreshAndSync();
       },
     });
 
@@ -625,34 +658,21 @@ export class EditingController
   }
 
   /** Saves all dirty documents in the project folder, syncs, and returns any unconfirmed or conflicted paths. */
-  async flushPlatformEdits(session: WorkspaceSession): Promise<Set<string>> {
+  async flushPlatformEdits(workspace: WorkspacePort): Promise<ReadonlySet<string>> {
     for (const doc of vscode.workspace.textDocuments) {
-      if (doc.isDirty && doc.uri.scheme === 'file' && session.folder.pathOf(doc.uri.fsPath) !== null) {
+      if (doc.isDirty && doc.uri.scheme === 'file' && workspace.paths.pathOf(doc.uri.fsPath) !== null) {
         await doc.save();
       }
     }
 
-    await vscode.window.withProgress(
+    return vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
         title: 'Saving DATAMIMIC files to the platform…',
         cancellable: false,
       },
-      async () => {
-        try {
-          await session.sync.syncNow();
-        } catch {
-          // Unconfirmed paths below report what did not reach the platform.
-        }
-        await session.sync.awaitUploads(15_000);
-      },
+      async () => workspace.flushPending(15_000),
     );
-
-    const notOnPlatform = new Set<string>([
-      ...session.saver.unconfirmedPaths(),
-      ...session.sync.conflicts(),
-    ]);
-    return notOnPlatform;
   }
 
   private resolveTargetRef(localPath?: string): SyncedFileRef | null {
@@ -670,22 +690,23 @@ export class EditingController
   }
 
   private updateStatusBar(): void {
+    const workspace = this.platform.activeWorkspace;
     const activeUri = vscode.window.activeTextEditor?.document.uri;
     const ref = activeUri ? this.platform.syncedFile(activeUri) : null;
-    if (!ref) {
-      const workspace = this.platform.activeWorkspace;
+    if (!workspace || !ref) {
       if (!workspace) {
         this.statusBar.hide();
         return;
       }
       this.statusBar.text = `$(cloud) DATAMIMIC: ${workspace.identity.projectName}`;
-      this.statusBar.tooltip = `Connected to ${workspace.identity.origin.value} (stream: ${workspace.session.streamState})`;
+      this.statusBar.tooltip = `Connected to ${workspace.identity.origin.value} (stream: ${workspace.workspace.streamState})`;
       this.statusBar.backgroundColor = undefined;
       this.statusBar.show();
       return;
     }
 
-    if (ref.session.isReadOnly(ref.path)) {
+    const state = workspace.workspace.getFileState(ref.path);
+    if (state.readOnly) {
       this.statusBar.text = '$(lock) DATAMIMIC: Read-only';
       this.statusBar.tooltip = 'Shared from a global project; read-only here.';
       this.statusBar.backgroundColor = undefined;
@@ -693,13 +714,12 @@ export class EditingController
       return;
     }
 
-    const notice = ref.session.notice(ref.path);
+    const notice = state.notice;
     if (!notice) {
-      const upload = ref.session.saver.state(ref.path);
-      if (upload.kind === 'uploading') {
+      if (state.upload.kind === 'uploading') {
         this.statusBar.text = '$(sync~spin) DATAMIMIC: Saving…';
         this.statusBar.tooltip = `Uploading ${ref.path} to the platform.`;
-      } else if (ref.session.locks.generation(ref.path)) {
+      } else if (state.lockHeld) {
         this.statusBar.text = '$(edit) DATAMIMIC: Edit lock held';
         this.statusBar.tooltip = `You hold the edit lock for ${ref.path}.`;
       } else {

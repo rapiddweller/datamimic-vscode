@@ -9,6 +9,12 @@ import {
   encodePath,
   encodeQueryValue,
 } from '../platformHttp.js';
+import {
+  expectArray,
+  expectNonEmptyString,
+  expectOptionalNullableString,
+  expectRecord,
+} from '../platform/jsonDecode.js';
 
 /** A validated path inside one platform project. Rejects anything that can escape or alias the project root. */
 export class DocumentRef {
@@ -80,12 +86,6 @@ export interface FileTemplate {
   readonly extension: string;
 }
 
-interface RawWorkspaceTree {
-  project_id: string;
-  revision: string;
-  entries: TreeEntry[];
-}
-
 interface TemplateListResponse {
   templates: FileTemplate[];
 }
@@ -94,16 +94,49 @@ interface CreatedFileResponse {
   path: string;
 }
 
+function decodeTreeEntry(raw: unknown): TreeEntry {
+  const obj = expectRecord(raw, 'workspace tree entry');
+  const entryPath = expectNonEmptyString(obj.path, 'tree entry path');
+  const kind = obj.kind;
+  if (kind !== 'file' && kind !== 'directory') {
+    throw new Error(`Invalid tree entry kind: ${String(kind)}`);
+  }
+  const source = obj.source;
+  if (source !== 'current' && source !== 'global') {
+    throw new Error(`Invalid tree entry source: ${String(source)}`);
+  }
+  if (obj.hidden !== undefined && typeof obj.hidden !== 'boolean') {
+    throw new Error('Invalid tree entry hidden flag.');
+  }
+  if (obj.readonly !== undefined && typeof obj.readonly !== 'boolean') {
+    throw new Error('Invalid tree entry readonly flag.');
+  }
+  return {
+    path: entryPath,
+    kind,
+    source,
+    hidden: obj.hidden,
+    readonly: obj.readonly,
+    etag: expectOptionalNullableString(obj.etag, 'tree entry etag'),
+  };
+}
+
 /** First-party workspace routes; ETag and lock generation fence every change to an existing file. */
 export class WorkspaceApi {
   constructor(private readonly http: PlatformHttp) {}
 
   async tree(projectId: string): Promise<WorkspaceTree> {
-    const raw = await this.http.getJson<RawWorkspaceTree>(`${this.base(projectId)}/tree`);
-    if (raw.project_id !== projectId) {
+    const raw = expectRecord(
+      await this.http.getJson<unknown>(`${this.base(projectId)}/tree`),
+      'workspace tree response',
+    );
+    const returnedProjectId = expectNonEmptyString(raw.project_id, 'workspace tree project_id');
+    if (returnedProjectId !== projectId) {
       throw new Error('The platform returned the tree of another project.');
     }
-    return new WorkspaceTree(raw.project_id, raw.revision, raw.entries);
+    const revision = expectNonEmptyString(raw.revision, 'workspace tree revision');
+    const rawEntries = expectArray(raw.entries, 'workspace tree entries');
+    return new WorkspaceTree(returnedProjectId, revision, rawEntries.map(decodeTreeEntry));
   }
 
   async read(ref: DocumentRef): Promise<FileContent> {

@@ -28,16 +28,16 @@ function resolveTargetDir(workspace: ActiveWorkspace, resource?: vscode.Uri): st
     return '';
   }
   const fsPath = path.resolve(resource.fsPath);
-  if (fsPath === workspace.folder.root) {
+  if (fsPath === workspace.paths.root) {
     return '';
   }
   try {
     const stat = fs.statSync(fsPath);
     const dirPath = stat.isDirectory() ? fsPath : path.dirname(fsPath);
-    if (dirPath === workspace.folder.root) {
+    if (dirPath === workspace.paths.root) {
       return '';
     }
-    return workspace.folder.pathOf(dirPath) ?? '';
+    return workspace.paths.pathOf(dirPath) ?? '';
   } catch {
     return '';
   }
@@ -74,7 +74,7 @@ async function openCreatedAndNotify(paths: readonly string[], workspace: ActiveW
       if (token.isCancellationRequested) {
         return null;
       }
-      return pullCreated(paths, workspace.session);
+      return pullCreated(paths, workspace.workspace);
     },
   );
 
@@ -163,7 +163,7 @@ export async function newFileFromTemplateCommand(
           title: 'Creating file on DATAMIMIC Platform…',
           cancellable: false,
         },
-        () => createOnPlatform(request, platform.workspaceApi, platform.uploadsApi, workspace.session),
+        () => createOnPlatform(request, platform.workspaceApi, platform.uploadsApi, workspace.workspace),
       );
       if (result.kind === 'created') {
         await openCreatedAndNotify(result.paths, workspace);
@@ -208,7 +208,7 @@ async function runFromFileWizard(
     const candidate = path.resolve(options.resource.fsPath);
     try {
       if (fs.statSync(candidate).isFile()) {
-        const rel = workspace.folder.pathOf(candidate);
+        const rel = workspace.paths.pathOf(candidate);
         if (options.buildFlows(candidate, dir, rel).length > 0) {
           source = candidate;
         }
@@ -240,7 +240,7 @@ async function runFromFileWizard(
     return;
   }
 
-  const sourceProjectPath = workspace.folder.pathOf(source);
+  const sourceProjectPath = workspace.paths.pathOf(source);
   const flows = options.buildFlows(source, dir, sourceProjectPath);
   if (flows.length === 0) {
     void vscode.window.showWarningMessage(`Unsupported file type: ${path.basename(source)}.`);
@@ -282,7 +282,7 @@ async function runFromFileWizard(
 
     let existing: string[];
     try {
-      existing = await existingTargets(request, platform.workspaceApi, workspace.session);
+      existing = await existingTargets(request, platform.workspaceApi, workspace.workspace);
     } catch (error) {
       void vscode.window.showErrorMessage(
         `Could not check existing platform files: ${error instanceof Error ? error.message : String(error)}`,
@@ -316,7 +316,7 @@ async function runFromFileWizard(
         },
         async (_progress, token) => {
           token.onCancellationRequested(() => abort.abort());
-          return createOnPlatform(request, platform.workspaceApi, platform.uploadsApi, workspace.session, {
+          return createOnPlatform(request, platform.workspaceApi, platform.uploadsApi, workspace.workspace, {
             signal: abort.signal,
           });
         },

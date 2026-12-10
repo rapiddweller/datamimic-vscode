@@ -163,13 +163,13 @@ export class DatamimicMcpProvider
     rethrow: boolean,
   ): Promise<McpServerConfig | null> {
     const writeCursor = this.shouldWriteCursorConfig();
-    const cursorConfig = writeCursor ? this.cursorConfigFor(workspace.folder.root) : null;
+    const cursorConfig = writeCursor ? this.cursorConfigFor(workspace.paths.root) : null;
 
     try {
       const config = await this.platform.mcpAccess.publish(
         workspace.identity.origin,
         workspace.identity.projectId,
-        workspace.folder.root,
+        workspace.paths.root,
         (server) => {
           cursorConfig?.register(server);
         },

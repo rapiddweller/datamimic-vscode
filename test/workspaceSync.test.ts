@@ -8,17 +8,20 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PlatformHttp } from '../src/core/platformHttp.js';
 import { SessionService } from '../src/core/sessionService.js';
-import { LatestResult } from '../src/core/workspace/latestResult.js';
-import { LocksApi } from '../src/core/workspace/locksApi.js';
 import {
+  LocksApi,
   FolderInUseError,
   ProjectFolder,
-  sha256,
-} from '../src/core/workspace/projectFolder.js';
+  StreamState,
+  WorkspaceApi,
+  type WorkspacePort,
+  WorkspaceSession,
+  parseProjectPath,
+} from '../src/core/workspace/index.js';
+import { LatestResult } from '../src/core/workspace/latestResult.js';
+import { sha256 } from '../src/core/workspace/projectFolder.js';
 import { SyncStep, reconcile } from '../src/core/workspace/projectSync.js';
-import { WorkspaceApi } from '../src/core/workspace/workspaceApi.js';
-import { StreamState, WorkspaceEventStream } from '../src/core/workspace/workspaceEvents.js';
-import { WorkspaceSession } from '../src/core/workspace/workspaceSession.js';
+import { WorkspaceEventStream, decodeWorkspaceEvent } from '../src/core/workspace/workspaceEvents.js';
 import { FakePlatform, waitFor } from './fakePlatform.js';
 
 describe('Workspace folder, three-way sync, locks, and live event stream', () => {
@@ -144,7 +147,7 @@ describe('Workspace folder, three-way sync, locks, and live event stream', () =>
     const missingEvents: Set<string>[] = [];
     const problemEvents: string[] = [];
 
-    const session = new WorkspaceSession(
+    const session: WorkspacePort = new WorkspaceSession(
       'proj-1',
       folder,
       new WorkspaceApi(http),
@@ -156,7 +159,7 @@ describe('Workspace folder, three-way sync, locks, and live event stream', () =>
         filesChanged: () => {},
       },
     );
-    session.onUpdate((u) => {
+    session.subscribe((u) => {
       if (u.kind === 'missingLocally') {
         missingEvents.push(u.paths);
       }
@@ -166,88 +169,96 @@ describe('Workspace folder, three-way sync, locks, and live event stream', () =>
     });
 
     try {
-      await session.sync.syncNow();
+      await session.syncNow();
       const xmlLocal = path.join(folder.root, 'datamimic.xml');
       const sharedLocal = path.join(folder.root, 'global', 'shared.csv');
       expect(fs.readFileSync(xmlLocal, 'utf8')).toBe('<setup/>');
       expect(fs.readFileSync(sharedLocal, 'utf8')).toBe('a,b\n1,2\n');
+      expect(session.isFileSynced('datamimic.xml')).toBe(true);
+
+      // SyncedFileRef exposes only project, path, and localPath (no internal session or folder)
+      const ref = session.paths.syncedFile(xmlLocal);
+      expect(ref).not.toBeNull();
+      expect(ref?.project.projectId).toBe('proj-1');
+      expect(ref?.path).toBe('datamimic.xml');
+      expect('session' in (ref as object)).toBe(false);
+      expect('folder' in (ref as object)).toBe(false);
 
       // Local edit uploads with lease + ETag
       fs.writeFileSync(xmlLocal, '<setup count="10"/>');
-      session.sync.localChanged('datamimic.xml');
-      await session.sync.awaitUploads();
+      session.applyFileEvent({ kind: 'localChanged', path: 'datamimic.xml' });
+      const pending = await session.flushPending();
+      expect(pending.size).toBe(0);
       expect(project.files.get('datamimic.xml')?.content.toString('utf8')).toBe('<setup count="10"/>');
 
       // Platform update does NOT overwrite an unsaved editor buffer
       unsaved.add(path.resolve(xmlLocal));
       platform.putFile('proj-1', 'datamimic.xml', '<setup count="99"/>');
-      await session.refreshTree();
-      await session.sync.syncNow();
+      await session.refreshAndSync();
       expect(fs.readFileSync(xmlLocal, 'utf8')).toBe('<setup count="10"/>');
-      expect(session.hasPlatformUpdate('datamimic.xml')).toBe(true);
+      expect(session.getFileState('datamimic.xml').hasPlatformUpdate).toBe(true);
 
       // Clear unsaved flag -> conflict when local also changed
       unsaved.delete(path.resolve(xmlLocal));
       fs.writeFileSync(xmlLocal, '<setup count="local-conflict"/>');
-      await session.sync.syncNow();
-      expect(session.sync.isConflict('datamimic.xml')).toBe(true);
+      await session.syncNow();
+      expect(session.getFileState('datamimic.xml').notice?.kind).toBe('conflict');
+      expect((await session.flushPending()).has('datamimic.xml')).toBe(true);
 
       // Resolve conflict with Keep Mine -> uploads local version
-      await session.sync.keepLocalVersion('datamimic.xml');
-      await session.sync.awaitUploads();
-      expect(session.sync.isConflict('datamimic.xml')).toBe(false);
+      await session.resolveFileIssue({ kind: 'keepLocal', path: 'datamimic.xml' });
+      expect((await session.flushPending()).size).toBe(0);
+      expect(session.getFileState('datamimic.xml').notice?.kind).not.toBe('conflict');
       expect(project.files.get('datamimic.xml')?.content.toString('utf8')).toBe('<setup count="local-conflict"/>');
 
       // External delete reports missingLocally and never deletes on platform automatically
       fs.unlinkSync(xmlLocal);
-      await session.sync.syncNow();
+      await session.syncNow();
       expect(project.files.has('datamimic.xml')).toBe(true);
       expect(missingEvents.some((s) => s.has('datamimic.xml'))).toBe(true);
 
       // Restore missing file
-      await session.sync.restoreMissing(['datamimic.xml']);
+      await session.resolveFileIssue({ kind: 'restoreMissing', paths: ['datamimic.xml'] });
       expect(fs.readFileSync(xmlLocal, 'utf8')).toBe('<setup count="local-conflict"/>');
 
       // IDE move -> renames on platform; refused move undoes locally
       const movedLocal = path.join(folder.root, 'model.xml');
       fs.renameSync(xmlLocal, movedLocal);
-      session.sync.moved('datamimic.xml', 'model.xml');
+      session.applyFileEvent({ kind: 'moved', from: 'datamimic.xml', to: 'model.xml' });
       await waitFor(() => project.files.has('model.xml'));
       expect(project.files.has('datamimic.xml')).toBe(false);
 
       platform.refuseMovePaths.add('model.xml');
       fs.renameSync(movedLocal, xmlLocal);
-      session.sync.moved('model.xml', 'datamimic.xml');
+      session.applyFileEvent({ kind: 'moved', from: 'model.xml', to: 'datamimic.xml' });
       await waitFor(() => fs.existsSync(movedLocal));
       expect(problemEvents.some((m) => m.includes('Could not move model.xml'))).toBe(true);
 
       // Case-twin files are skipped and reported
       platform.putFile('proj-1', 'Case.xml', '<a/>');
       platform.putFile('proj-1', 'case.xml', '<b/>');
-      await session.refreshTree();
-      await session.sync.syncNow();
+      await session.refreshAndSync();
       expect(problemEvents.some((m) => m.includes('Case.xml') && m.includes('case.xml'))).toBe(true);
 
       // Read-only global file tampering is restored from platform
       fs.chmodSync(sharedLocal, 0o644);
       fs.writeFileSync(sharedLocal, 'tampered');
-      await session.sync.syncNow();
+      await session.syncNow();
       expect(fs.readFileSync(sharedLocal, 'utf8')).toBe('a,b\n1,2\n');
       expect(sha256(fs.readFileSync(sharedLocal))).toBe(sha256(Buffer.from('a,b\n1,2\n')));
 
       // IDE delete removes the file on the platform; a refused delete restores it locally
       platform.putFile('proj-1', 'temp.xml', '<temp/>');
       platform.putFile('proj-1', 'protected.xml', '<keep/>');
-      await session.refreshTree();
-      await session.sync.syncNow();
+      await session.refreshAndSync();
 
       fs.unlinkSync(path.join(folder.root, 'temp.xml'));
-      session.sync.deleted('temp.xml');
+      session.applyFileEvent({ kind: 'deleted', path: 'temp.xml' });
       await waitFor(() => !project.files.has('temp.xml'));
 
       platform.refuseDeletePaths.add('protected.xml');
       fs.unlinkSync(path.join(folder.root, 'protected.xml'));
-      session.sync.deleted('protected.xml');
+      session.applyFileEvent({ kind: 'deleted', path: 'protected.xml' });
       await waitFor(() => fs.existsSync(path.join(folder.root, 'protected.xml')));
       expect(project.files.has('protected.xml')).toBe(true);
     } finally {
@@ -268,7 +279,7 @@ describe('Workspace folder, three-way sync, locks, and live event stream', () =>
 
     const { sessions, http } = await signedInSession();
     const folder = new ProjectFolder(path.join(tempRoot, 'collab'));
-    const session = new WorkspaceSession(
+    const session: WorkspacePort = new WorkspaceSession(
       'proj-ws',
       folder,
       new WorkspaceApi(http),
@@ -282,15 +293,24 @@ describe('Workspace folder, three-way sync, locks, and live event stream', () =>
       session.start();
       await waitFor(() => session.streamState === StreamState.LIVE);
 
-      const access = session.locks.access('datamimic.xml');
+      const access = session.getFileState('datamimic.xml').access;
       expect(access.kind).toBe('lockedBy');
       if (access.kind === 'lockedBy') {
         expect(access.ownerName).toBe('alice@example.com');
         expect(access.generation).toBe('gen-other');
-        const grant = await session.takeOver('datamimic.xml', access.generation);
-        expect(grant.generation).not.toBe('gen-other');
-        expect(session.locks.access('datamimic.xml').kind).toBe('allowed');
+        await session.resolveFileIssue({
+          kind: 'takeOverLock',
+          path: 'datamimic.xml',
+          generation: access.generation,
+        });
+        expect(session.getFileState('datamimic.xml').access.kind).toBe('allowed');
       }
+
+      // Malformed WebSocket frames are ignored without dropping the live stream
+      platform.broadcastRawEvent('proj-ws', '{"type":"lock.acquired","path":123}');
+      platform.broadcastRawEvent('proj-ws', 'not-valid-json');
+      await waitFor(() => session.streamState === StreamState.LIVE);
+      expect(session.getFileState('datamimic.xml').access.kind).toBe('allowed');
     } finally {
       await session.beginShutdown(true);
     }
@@ -329,5 +349,31 @@ describe('Workspace folder, three-way sync, locks, and live event stream', () =>
     }
     await waitFor(() => states2.includes(StreamState.SUPERSEDED));
     supStream.close();
+  });
+
+  it('rejects malformed workspace tree payloads, invalid project paths, and malformed event frames at the boundary', async () => {
+    expect(parseProjectPath('dir/datamimic.xml')).toBe('dir/datamimic.xml');
+    expect(() => parseProjectPath('../escape.xml')).toThrow();
+    expect(() => parseProjectPath('dir\\file.xml')).toThrow();
+    expect(() => parseProjectPath('')).toThrow();
+
+    expect(decodeWorkspaceEvent(null)).toBeNull();
+    expect(decodeWorkspaceEvent({ type: 'unknown.event' })).toBeNull();
+    expect(decodeWorkspaceEvent({ type: 'lock.acquired', path: 'a.xml', owner_relation: 'bogus' })).toBeNull();
+    expect(decodeWorkspaceEvent({ type: 'workspace.snapshot', locks: 'not-an-array' })).toBeNull();
+
+    platform.addProject('proj-bad-tree', 'BadTree');
+    const { http } = await signedInSession();
+    const api = new WorkspaceApi(http);
+
+    platform.overrideTreePayload = { project_id: 'proj-bad-tree', revision: '1', entries: 'not-an-array' };
+    await expect(api.tree('proj-bad-tree')).rejects.toThrow(/Invalid workspace tree/);
+
+    platform.overrideTreePayload = {
+      project_id: 'proj-bad-tree',
+      revision: '1',
+      entries: [{ path: 'a.xml', kind: 'symlink' }],
+    };
+    await expect(api.tree('proj-bad-tree')).rejects.toThrow(/Invalid tree entry kind/);
   });
 });

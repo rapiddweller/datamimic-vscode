@@ -309,7 +309,7 @@ async function prepareAndDispatchGeneration(
   if (!workspace) {
     throw new Error('Open a synced DATAMIMIC project folder before generating data.');
   }
-  const notOnPlatform = await editing.flushPlatformEdits(workspace.session);
+  const notOnPlatform = await editing.flushPlatformEdits(workspace.workspace);
   if (notOnPlatform.size > 0) {
     const list = Array.from(notOnPlatform).sort().join('\n');
     const answer = await vscode.window.showWarningMessage(

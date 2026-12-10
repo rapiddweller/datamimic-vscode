@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 import { encodeQueryValue, type PlatformHttp } from '../platformHttp.js';
-import { DocumentRef } from '../workspace/workspaceApi.js';
+import { DocumentRef } from '../workspace/index.js';
 
 const PREFIX = 'datamimic://project/';
 const UNRESERVED = /^[A-Za-z0-9\-._~]$/;

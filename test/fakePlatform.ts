@@ -101,6 +101,7 @@ export class FakePlatform {
   public lastOperateBody: string | null = null;
   public overrideMePayload: unknown | undefined = undefined;
   public overrideProjectsPayload: unknown | undefined = undefined;
+  public overrideTreePayload: unknown | undefined = undefined;
 
   private etagCounter = 1;
   private lockCounter = 1;
@@ -175,11 +176,14 @@ export class FakePlatform {
   }
 
   broadcastEvent(projectId: string, event: WorkspaceEvent): void {
+    this.broadcastRawEvent(projectId, JSON.stringify(event));
+  }
+
+  broadcastRawEvent(projectId: string, text: string): void {
     const sockets = this.eventSockets.get(projectId);
     if (!sockets) {
       return;
     }
-    const text = JSON.stringify(event);
     for (const ws of sockets) {
       if (ws.readyState === ws.OPEN) {
         ws.send(text);
@@ -451,6 +455,9 @@ export class FakePlatform {
 
     // Workspace tree
     if (method === 'GET' && sub === '/workspace/tree') {
+      if (this.overrideTreePayload !== undefined) {
+        return sendJson(res, 200, this.overrideTreePayload);
+      }
       const entries = [
         ...Array.from(project.directories).map((d) => ({ path: d, kind: 'directory', source: 'current' })),
         ...Array.from(project.files.entries()).map(([p, f]) => ({
