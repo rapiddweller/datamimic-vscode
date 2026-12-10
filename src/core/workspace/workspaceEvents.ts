@@ -202,13 +202,15 @@ export class WorkspaceEventStream {
 
   private onMessage(text: string): void {
     this.lastMessageAt = Date.now();
-    let parsed: WorkspaceEvent;
+    let raw: unknown;
     try {
-      parsed = JSON.parse(text) as WorkspaceEvent;
+      raw = JSON.parse(text);
     } catch {
       return;
     }
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.type !== 'string') {
+    const parsed = decodeWorkspaceEvent(raw);
+    if (!parsed) {
+      this.log(`Ignored malformed workspace event for ${this.projectId}.`);
       return;
     }
     if (parsed.type !== 'ping') {
@@ -299,5 +301,117 @@ export class WorkspaceEventStream {
     this.state = next;
     this.log(`Live updates of ${this.projectId}: ${next}`);
     this.onState(next);
+  }
+}
+
+const VALID_OWNER_RELATIONS = new Set<string>([
+  'this_client',
+  'same_user_other_client',
+  'other_user',
+  'project_token',
+]);
+
+function decodeLocksMap(raw: unknown): Record<string, LockProjection> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const result: Record<string, LockProjection> = {};
+  for (const [filePath, entry] of Object.entries(raw as Record<string, unknown>)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      return null;
+    }
+    const obj = entry as Record<string, unknown>;
+    if (obj.state === 'free') {
+      result[filePath] = { state: 'free' };
+    } else if (
+      obj.state === 'held' &&
+      typeof obj.owner_relation === 'string' &&
+      VALID_OWNER_RELATIONS.has(obj.owner_relation) &&
+      typeof obj.lock_generation === 'string' &&
+      obj.lock_generation.length > 0 &&
+      typeof obj.renew_after_seconds === 'number' &&
+      Number.isFinite(obj.renew_after_seconds)
+    ) {
+      result[filePath] = {
+        state: 'held',
+        owner_name: typeof obj.owner_name === 'string' ? obj.owner_name : null,
+        owner_relation: obj.owner_relation as OwnerRelation,
+        lock_generation: obj.lock_generation,
+        renew_after_seconds: obj.renew_after_seconds,
+      };
+    } else {
+      return null;
+    }
+  }
+  return result;
+}
+
+export function decodeWorkspaceEvent(raw: unknown): WorkspaceEvent | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  switch (obj.type) {
+    case 'ping':
+      return { type: 'ping' };
+    case 'snapshot': {
+      const transport = obj.transport;
+      if (
+        typeof obj.tree_revision !== 'string' ||
+        !transport ||
+        typeof transport !== 'object' ||
+        Array.isArray(transport)
+      ) {
+        return null;
+      }
+      const t = transport as Record<string, unknown>;
+      if (
+        typeof t.keepalive_interval_seconds !== 'number' ||
+        !Number.isFinite(t.keepalive_interval_seconds) ||
+        typeof t.stale_after_seconds !== 'number' ||
+        !Number.isFinite(t.stale_after_seconds)
+      ) {
+        return null;
+      }
+      const locks = decodeLocksMap(obj.locks);
+      if (!locks) {
+        return null;
+      }
+      return {
+        type: 'snapshot',
+        tree_revision: obj.tree_revision,
+        transport: {
+          keepalive_interval_seconds: t.keepalive_interval_seconds,
+          stale_after_seconds: t.stale_after_seconds,
+        },
+        locks,
+      };
+    }
+    case 'collaboration_changed': {
+      const locks = decodeLocksMap(obj.locks);
+      return locks ? { type: 'collaboration_changed', locks } : null;
+    }
+    case 'workspace_changed': {
+      if (!Array.isArray(obj.changes)) {
+        return null;
+      }
+      const changes: WorkspaceChangeItem[] = [];
+      for (const item of obj.changes) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          return null;
+        }
+        const row = item as Record<string, unknown>;
+        if (typeof row.path !== 'string' || row.path.length === 0) {
+          return null;
+        }
+        changes.push({
+          path: row.path,
+          previous_path: typeof row.previous_path === 'string' ? row.previous_path : null,
+        });
+      }
+      return { type: 'workspace_changed', changes };
+    }
+    default:
+      return null;
   }
 }

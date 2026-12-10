@@ -14,7 +14,7 @@ import { DocumentUris } from '../core/lsp/hostedLsp.js';
 import { type LspStreamPair, openLspStreamBridge } from '../core/lsp/lspStreamBridge.js';
 import { Reconnector } from '../core/lsp/reconnector.js';
 import { PlatformErrorCode, PlatformException, isTransientError } from '../core/platformHttp.js';
-import type { FolderIdentity, ProjectFolder } from '../core/workspace/projectFolder.js';
+import type { FolderIdentity, ProjectFolder } from '../core/workspace/index.js';
 import type { DatamimicPlatformService } from './platformService.js';
 
 export type LspStatus =

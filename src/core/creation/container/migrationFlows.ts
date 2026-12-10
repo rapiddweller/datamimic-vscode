@@ -2,7 +2,7 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import { UploadFileType } from '../../workspace/uploadTaskApi.js';
+import { UploadFileType } from '../../workspace/index.js';
 import type { CreationFlow, Field, TextField } from '../creationFlow.js';
 import { type CreationRequest, projectPath } from '../street/creationRequest.js';
 import { uploadNameProblem } from './modelFlows.js';

@@ -17,37 +17,40 @@ import {
 import {
   type AuthSessionContext,
   type PlatformTransportPort,
+  type ProjectRef,
   createFeatureTransport,
+  createProjectRef,
 } from '../core/platform/index.js';
 import { PlatformHttp, type PlatformOrigin } from '../core/platformHttp.js';
 import { type PlatformProject, ProjectsApi } from '../core/projectsApi.js';
 import { AccountApi, type PlatformUser, SessionService } from '../core/sessionService.js';
-import { LocksApi } from '../core/workspace/locksApi.js';
 import {
   type FolderIdentity,
+  type LocalEditor,
+  LocksApi,
   ProjectFolder,
   type SyncClaim,
-} from '../core/workspace/projectFolder.js';
-import type { LocalEditor } from '../core/workspace/projectSync.js';
-import { UploadTaskApi } from '../core/workspace/uploadTaskApi.js';
-import { WorkspaceApi } from '../core/workspace/workspaceApi.js';
-import { WorkspaceSession, type WorkspaceUpdate } from '../core/workspace/workspaceSession.js';
+  type SyncedFileRef,
+  UploadTaskApi,
+  WorkspaceApi,
+  type WorkspacePathMapper,
+  type WorkspacePort,
+  WorkspaceSession,
+  type WorkspaceUpdate,
+} from '../core/workspace/index.js';
+
+export type { SyncedFileRef } from '../core/workspace/index.js';
 
 export type AuthState =
   | { readonly kind: 'unknown' }
   | { readonly kind: 'signedOut' }
   | { readonly kind: 'signedIn'; readonly origin: PlatformOrigin; readonly user: PlatformUser };
 
-export interface SyncedFileRef {
-  readonly session: WorkspaceSession;
-  readonly path: string;
-  readonly localPath: string;
-}
-
 export interface ActiveWorkspace {
   readonly identity: FolderIdentity;
-  readonly folder: ProjectFolder;
-  readonly session: WorkspaceSession;
+  readonly project: ProjectRef;
+  readonly paths: WorkspacePathMapper;
+  readonly workspace: WorkspacePort;
   readonly claim: SyncClaim;
 }
 
@@ -232,9 +235,8 @@ export class DatamimicPlatformService implements vscode.Disposable {
     const targetDir = ProjectFolder.locationFor(baseDir, auth.origin, project);
 
     // If this window already has that folder open, just ensure it is synced.
-    if (this.active && this.active.folder.root === path.resolve(targetDir)) {
-      await this.active.session.refreshTree();
-      await this.active.session.sync.syncNow();
+    if (this.active && this.active.paths.root === path.resolve(targetDir)) {
+      await this.active.workspace.refreshAndSync();
       void vscode.window.showInformationMessage(`Project "${project.name}" is already open in this window.`);
       return;
     }
@@ -245,6 +247,7 @@ export class DatamimicPlatformService implements vscode.Disposable {
       projectId: project.id,
       projectName: project.name,
     };
+    const projectRef = createProjectRef(auth.origin, project.id);
 
     await vscode.window.withProgress(
       {
@@ -257,7 +260,7 @@ export class DatamimicPlatformService implements vscode.Disposable {
         const claim = folder.claimForSync();
         try {
           folder.initializeIdentity(identity);
-          const tempSession = new WorkspaceSession(
+          const tempWorkspace: WorkspacePort = new WorkspaceSession(
             project.id,
             folder,
             this.workspaceApi,
@@ -269,11 +272,12 @@ export class DatamimicPlatformService implements vscode.Disposable {
               filesChanged: () => {},
             },
             (msg) => this.log(msg),
+            projectRef,
           );
           try {
-            await tempSession.sync.syncNow();
+            await tempWorkspace.syncNow();
           } finally {
-            await tempSession.beginShutdown(true);
+            await tempWorkspace.beginShutdown(true);
           }
         } finally {
           claim.close();
@@ -296,15 +300,7 @@ export class DatamimicPlatformService implements vscode.Disposable {
     if (!localPath) {
       return null;
     }
-    const projectPath = this.active.folder.pathOf(localPath);
-    if (!projectPath) {
-      return null;
-    }
-    return {
-      session: this.active.session,
-      path: projectPath,
-      localPath: path.resolve(localPath),
-    };
+    return this.active.paths.syncedFile(localPath);
   }
 
   projectsBaseDirectory(): string {
@@ -347,7 +343,7 @@ export class DatamimicPlatformService implements vscode.Disposable {
 
     if (
       this.active &&
-      this.active.folder.root === detected.folder.root &&
+      this.active.paths.root === detected.folder.root &&
       this.active.identity.projectId === detected.identity.projectId &&
       this.active.identity.origin.equals(detected.identity.origin)
     ) {
@@ -378,7 +374,12 @@ export class DatamimicPlatformService implements vscode.Disposable {
       },
     };
 
-    const session = new WorkspaceSession(
+    const projectRef = createProjectRef(
+      detected.identity.origin,
+      detected.identity.projectId,
+    );
+
+    const workspacePort: WorkspacePort = new WorkspaceSession(
       detected.identity.projectId,
       detected.folder,
       this.workspaceApi,
@@ -387,22 +388,24 @@ export class DatamimicPlatformService implements vscode.Disposable {
       this.clientBindingId,
       editor,
       (msg) => this.log(msg),
+      projectRef,
     );
 
     const workspace: ActiveWorkspace = {
       identity: detected.identity,
-      folder: detected.folder,
-      session,
+      project: projectRef,
+      paths: workspacePort.paths,
+      workspace: workspacePort,
       claim,
     };
     this.active = workspace;
-    this.unsubWorkspaceUpdates = session.onUpdate((update) => {
+    this.unsubWorkspaceUpdates = workspacePort.subscribe((update) => {
       this.onWorkspaceUpdateEmitter.fire({ workspace, update });
     });
 
     await vscode.commands.executeCommand('setContext', 'datamimic.projectConnected', true);
     this.log(`Connected workspace "${detected.identity.projectName}" (${detected.identity.projectId}).`);
-    session.start();
+    workspacePort.start();
     this.onWorkspaceChangedEmitter.fire(workspace);
   }
 
@@ -431,7 +434,7 @@ export class DatamimicPlatformService implements vscode.Disposable {
     this.onWorkspaceChangedEmitter.fire(null);
     try {
       await Promise.race([
-        current.session.beginShutdown(releaseLocks),
+        current.workspace.beginShutdown(releaseLocks),
         new Promise<void>((resolve) => setTimeout(resolve, 10_000)),
       ]);
     } finally {

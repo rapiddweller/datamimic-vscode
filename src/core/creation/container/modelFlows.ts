@@ -2,7 +2,7 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import { UploadFileType } from '../../workspace/uploadTaskApi.js';
+import { UploadFileType } from '../../workspace/index.js';
 import { type ChoiceField, type CreationFlow, type Field, choiceValueIn } from '../creationFlow.js';
 import { type CreationRequest, projectPath } from '../street/creationRequest.js';
 import { detectDelimiter } from './csvDelimiter.js';

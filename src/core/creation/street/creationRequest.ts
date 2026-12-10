@@ -2,7 +2,7 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import type { UploadFileType } from '../../workspace/uploadTaskApi.js';
+import type { UploadFileType } from '../../workspace/index.js';
 
 export type CreationRequest =
   | {

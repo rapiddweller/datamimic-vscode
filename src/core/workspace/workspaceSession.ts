@@ -2,11 +2,14 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { type ProjectRef, createProjectRef } from '../platform/index.js';
 import type { SessionService } from '../sessionService.js';
 import { FileSaver, type UploadFailure } from './fileSaver.js';
 import { LatestResult } from './latestResult.js';
 import { LockService } from './lockService.js';
-import type { LockGrant, LocksApi } from './locksApi.js';
+import type { LocksApi } from './locksApi.js';
 import { FileBases, type ProjectFolder } from './projectFolder.js';
 import { type LocalEditor, ProjectSync } from './projectSync.js';
 import { type WorkspaceApi, type WorkspaceTree, isTreeEntryReadOnly } from './workspaceApi.js';
@@ -16,6 +19,14 @@ import {
   type WorkspaceEvent,
   WorkspaceEventStream,
 } from './workspaceEvents.js';
+import type {
+  FileEvent,
+  FileResolution,
+  FileState,
+  SyncedFileRef,
+  WorkspacePathMapper,
+  WorkspacePort,
+} from './workspacePort.js';
 
 export type WorkspaceUpdate =
   | { readonly kind: 'treeChanged' }
@@ -39,8 +50,11 @@ export type FileNotice =
 
 export type WorkspaceUpdateListener = (update: WorkspaceUpdate) => void;
 
-/** Coordinates one synced platform project folder: tree, live locks, edit leases, uploads, and three-way sync. */
-export class WorkspaceSession {
+/**
+ * Coordinates one synced platform project folder: tree, live locks, edit leases, uploads, and three-way sync.
+ * Implements [WorkspacePort] and keeps all internal collaborators private.
+ */
+export class WorkspaceSession implements WorkspacePort {
   private closing = false;
   private shutdownPromise: Promise<void> | null = null;
   private readonly listeners = new Set<WorkspaceUpdateListener>();
@@ -48,29 +62,56 @@ export class WorkspaceSession {
   private currentStreamState: StreamState = StreamState.IDLE;
   private readonly shown = new Set<string>();
 
-  public readonly bases: FileBases;
-  public readonly locks: LockService;
-  public readonly saver: FileSaver;
-  public readonly sync: ProjectSync;
+  public readonly project: ProjectRef;
+  public readonly paths: WorkspacePathMapper;
+
+  private readonly bases: FileBases;
+  private readonly locks: LockService;
+  private readonly saver: FileSaver;
+  private readonly sync: ProjectSync;
   private readonly stream: WorkspaceEventStream;
 
   constructor(
     public readonly projectId: string,
-    public readonly folder: ProjectFolder,
+    private readonly folder: ProjectFolder,
     private readonly workspace: WorkspaceApi,
     locksApi: LocksApi,
     sessions: SessionService,
     clientBindingId: string,
     editor: LocalEditor,
     log: (message: string) => void = () => {},
+    projectRef?: ProjectRef,
   ) {
+    const resolvedOrigin = projectRef?.origin ?? sessions.current()?.origin;
+    if (!resolvedOrigin) {
+      throw new Error('Cannot create WorkspaceSession without an authenticated origin.');
+    }
+    this.project = projectRef ?? createProjectRef(resolvedOrigin, projectId);
+
+    this.paths = Object.freeze({
+      root: folder.root,
+      resolve: (projectPath: string) => folder.resolve(projectPath),
+      pathOf: (localPath: string) => folder.pathOf(localPath),
+      syncedFile: (localPath: string): SyncedFileRef | null => {
+        const rel = folder.pathOf(localPath);
+        if (!rel) {
+          return null;
+        }
+        return {
+          project: this.project,
+          path: rel,
+          localPath: path.resolve(localPath),
+        };
+      },
+    });
+
     this.bases = new FileBases(folder);
 
     this.locks = new LockService(
       projectId,
       locksApi,
-      (path) => this.shown.has(path) || this.saver.needsLease(path),
-      (path) => this.emit({ kind: 'fileChanged', path }),
+      (p) => this.shown.has(p) || this.saver.needsLease(p),
+      (p) => this.emit({ kind: 'fileChanged', path: p }),
       () => !this.closing,
     );
 
@@ -79,9 +120,9 @@ export class WorkspaceSession {
       workspace,
       this.locks,
       this.bases,
-      async (path) => (await this.loadTree()).entry(path)?.etag ?? undefined,
-      (path) => this.emit({ kind: 'fileChanged', path }),
-      (path) => this.releaseIfIdle(path),
+      async (p) => (await this.loadTree()).entry(p)?.etag ?? undefined,
+      (p) => this.emit({ kind: 'fileChanged', path: p }),
+      (p) => this.releaseIfIdle(p),
       () => !this.closing,
     );
 
@@ -118,15 +159,15 @@ export class WorkspaceSession {
     );
   }
 
+  get root(): string {
+    return this.folder.root;
+  }
+
   get streamState(): StreamState {
     return this.currentStreamState;
   }
 
-  get cachedTree(): WorkspaceTree | undefined {
-    return this.trees.current;
-  }
-
-  onUpdate(listener: WorkspaceUpdateListener): () => void {
+  subscribe(listener: WorkspaceUpdateListener): () => void {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
@@ -139,6 +180,10 @@ export class WorkspaceSession {
     }
     this.stream.start();
     this.sync.requestSync();
+  }
+
+  reconnect(): void {
+    this.start();
   }
 
   /** Stops accepting work and tears down the event stream and edit leases. */
@@ -158,21 +203,123 @@ export class WorkspaceSession {
     return this.shutdownPromise;
   }
 
-  async tree(): Promise<WorkspaceTree> {
-    return this.trees.current ?? this.loadTree();
+  async syncNow(): Promise<void> {
+    await this.sync.syncNow();
   }
 
-  async refreshTree(): Promise<WorkspaceTree> {
-    const tree = await this.loadTree();
-    this.sync.requestSync();
-    return tree;
+  async refreshAndSync(): Promise<void> {
+    await this.loadTree();
+    await this.sync.syncNow();
   }
 
-  async takeOver(projectPath: string, generation: string): Promise<LockGrant> {
+  applyFileEvent(event: FileEvent): void {
+    if (this.closing) {
+      return;
+    }
+    switch (event.kind) {
+      case 'visible':
+        if (!this.isReadOnly(event.path)) {
+          this.shown.add(event.path);
+          this.locks.requestLease(event.path);
+        }
+        return;
+      case 'hidden':
+        this.shown.delete(event.path);
+        if (!event.unsavedEdits) {
+          this.releaseIfIdle(event.path);
+        }
+        return;
+      case 'localChanged':
+        this.sync.localChanged(event.path);
+        return;
+      case 'directoryCreated':
+        this.sync.directoryCreated(event.path);
+        return;
+      case 'deleted':
+        this.sync.deleted(event.path);
+        return;
+      case 'moved':
+        this.sync.moved(event.from, event.to);
+        return;
+      case 'externalChange':
+        this.sync.requestSync();
+        return;
+    }
+  }
+
+  getFileState(projectPath: string): FileState {
+    return {
+      path: projectPath,
+      readOnly: this.isReadOnly(projectPath),
+      lockHeld: this.locks.generation(projectPath) !== undefined,
+      access: this.locks.access(projectPath),
+      upload: this.saver.state(projectPath),
+      notice: this.notice(projectPath),
+      hasPlatformUpdate: this.hasPlatformUpdate(projectPath),
+    };
+  }
+
+  async resolveFileIssue(resolution: FileResolution): Promise<void> {
     if (this.closing) {
       throw new Error('Workspace session is closed.');
     }
-    return this.locks.takeover(projectPath, generation);
+    switch (resolution.kind) {
+      case 'keepLocal':
+        await this.sync.keepLocalVersion(resolution.path);
+        return;
+      case 'usePlatform':
+        await this.sync.usePlatformVersion(resolution.path);
+        return;
+      case 'retryUpload':
+        this.saver.retry(resolution.path);
+        return;
+      case 'takeOverLock':
+        await this.locks.takeover(resolution.path, resolution.generation);
+        this.sync.requestSync();
+        return;
+      case 'restoreMissing':
+        await this.sync.restoreMissing(resolution.paths);
+        return;
+      case 'deleteMissing':
+        await this.sync.deleteMissing(resolution.paths);
+        return;
+    }
+  }
+
+  requestLeaseIfNeeded(projectPath: string): void {
+    if (!this.closing && !this.isReadOnly(projectPath)) {
+      this.locks.requestLease(projectPath);
+    }
+  }
+
+  async flushPending(timeoutMs = 15_000): Promise<ReadonlySet<string>> {
+    try {
+      await this.sync.syncNow();
+    } catch {
+      // Unconfirmed paths below report what did not reach the platform.
+    }
+    await this.sync.awaitUploads(timeoutMs);
+    return new Set<string>([...this.saver.unconfirmedPaths(), ...this.sync.conflicts()]);
+  }
+
+  isFileSynced(projectPath: string): boolean {
+    const file = this.folder.resolve(projectPath);
+    if (!file) {
+      return false;
+    }
+    try {
+      return (
+        fs.statSync(file).isFile() &&
+        this.bases.get(projectPath) !== undefined &&
+        !this.sync.isConflict(projectPath)
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private async tree(): Promise<WorkspaceTree> {
+    return this.trees.current ?? this.loadTree();
   }
 
   private async loadTree(): Promise<WorkspaceTree> {
@@ -183,30 +330,12 @@ export class WorkspaceSession {
     return newest;
   }
 
-  isReadOnly(projectPath: string): boolean {
+  private isReadOnly(projectPath: string): boolean {
     const entry = this.trees.current?.entry(projectPath);
     return entry ? isTreeEntryReadOnly(entry) : false;
   }
 
-  editorShown(projectPath: string): void {
-    if (this.closing) {
-      return;
-    }
-    this.shown.add(projectPath);
-    this.locks.requestLease(projectPath);
-  }
-
-  editorHidden(projectPath: string, unsavedEdits: boolean): void {
-    if (this.closing) {
-      return;
-    }
-    this.shown.delete(projectPath);
-    if (!unsavedEdits) {
-      this.releaseIfIdle(projectPath);
-    }
-  }
-
-  hasPlatformUpdate(projectPath: string): boolean {
+  private hasPlatformUpdate(projectPath: string): boolean {
     const latest = this.trees.current?.entry(projectPath)?.etag;
     if (!latest) {
       return false;
@@ -214,7 +343,7 @@ export class WorkspaceSession {
     return latest !== this.bases.get(projectPath)?.etag && !this.saver.needsLease(projectPath);
   }
 
-  notice(projectPath: string): FileNotice | null {
+  private notice(projectPath: string): FileNotice | null {
     const upload = this.saver.state(projectPath);
     if (
       this.sync.isConflict(projectPath) ||
@@ -266,8 +395,8 @@ export class WorkspaceSession {
         return;
       case 'snapshot':
         this.locks.onLocks(event.locks);
-        for (const path of this.shown) {
-          this.locks.requestLease(path);
+        for (const p of this.shown) {
+          this.locks.requestLease(p);
         }
         if (event.tree_revision !== this.trees.current?.revision) {
           this.refreshTreeInBackground();
@@ -286,9 +415,11 @@ export class WorkspaceSession {
     if (this.closing) {
       return;
     }
-    void this.refreshTree().catch(() => {
-      // The next workspace event retries the refresh.
-    });
+    void this.loadTree()
+      .then(() => this.sync.requestSync())
+      .catch(() => {
+        // The next workspace event retries the refresh.
+      });
   }
 
   private emit(update: WorkspaceUpdate): void {

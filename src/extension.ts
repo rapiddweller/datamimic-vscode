@@ -116,8 +116,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             cancellable: false,
           },
           async () => {
-            await workspace.session.refreshTree();
-            await workspace.session.sync.syncNow();
+            await workspace.workspace.refreshAndSync();
           },
         );
       } catch (error) {
@@ -205,7 +204,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
 
     vscode.commands.registerCommand('datamimic.reconnectLiveUpdates', () => {
-      platform.activeWorkspace?.session.start();
+      platform.activeWorkspace?.workspace.reconnect();
     }),
 
     vscode.commands.registerCommand('datamimic.reconnectMcp', async () => {

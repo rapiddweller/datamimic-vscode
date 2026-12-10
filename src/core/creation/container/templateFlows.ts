@@ -2,7 +2,7 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import type { FileTemplate } from '../../workspace/workspaceApi.js';
+import type { FileTemplate } from '../../workspace/index.js';
 import { type CreationFlow, defaultNameProblem } from '../creationFlow.js';
 
 /** One creation flow for each template advertised by the platform. */

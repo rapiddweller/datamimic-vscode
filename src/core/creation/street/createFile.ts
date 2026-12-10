@@ -6,9 +6,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { sleep } from '../../asyncUtils.js';
 import { CancellationError, isTransientError } from '../../platformHttp.js';
-import type { UploadTaskApi } from '../../workspace/uploadTaskApi.js';
-import type { WorkspaceApi } from '../../workspace/workspaceApi.js';
-import type { WorkspaceSession } from '../../workspace/workspaceSession.js';
+import type { UploadTaskApi, WorkspaceApi, WorkspacePort } from '../../workspace/index.js';
 import type { Field } from '../creationFlow.js';
 import { type CreationRequest, targetPaths } from './creationRequest.js';
 
@@ -39,7 +37,7 @@ export async function createOnPlatform(
   request: CreationRequest,
   api: WorkspaceApi,
   uploads: UploadTaskApi,
-  session: WorkspaceSession,
+  workspace: Pick<WorkspacePort, 'projectId'>,
   options: { pollIntervalMs?: number; deadlineMs?: number; signal?: AbortSignal } = {},
 ): Promise<PlatformResult> {
   const pollIntervalMs = options.pollIntervalMs ?? 2_000;
@@ -48,7 +46,7 @@ export async function createOnPlatform(
 
   if (request.kind === 'fromTemplate') {
     const createdPath = await api.createFromTemplate(
-      session.projectId,
+      workspace.projectId,
       request.dir,
       request.name,
       request.extension,
@@ -58,7 +56,7 @@ export async function createOnPlatform(
 
   const bytes = fs.readFileSync(request.source);
   const taskId = await uploads.start(
-    session.projectId,
+    workspace.projectId,
     request.type,
     request.dir,
     path.basename(request.source),
@@ -82,7 +80,7 @@ export async function createOnPlatform(
 
     let status;
     try {
-      status = await uploads.status(session.projectId, taskId, signal);
+      status = await uploads.status(workspace.projectId, taskId, signal);
       outages = 0;
     } catch (error) {
       if (error instanceof CancellationError) {
@@ -115,9 +113,9 @@ export async function createOnPlatform(
 export async function existingTargets(
   request: CreationRequest,
   api: WorkspaceApi,
-  session: WorkspaceSession,
+  workspace: Pick<WorkspacePort, 'projectId'>,
 ): Promise<string[]> {
-  const tree = await api.tree(session.projectId);
+  const tree = await api.tree(workspace.projectId);
   const targets = targetPaths(request).filter((p) => tree.entry(p)?.kind === 'file');
   const folders = request.kind === 'fromUpload' ? request.folders : [];
   const inFolders = tree.entries
@@ -177,31 +175,17 @@ export function withEmbeddedFiles(fields: readonly Field[], values: Record<strin
 }
 
 /** Pulls files created on the platform into the local folder via sync. Never throws except CancellationError. */
-export async function pullCreated(paths: readonly string[], session: WorkspaceSession): Promise<CreatedFile[]> {
+export async function pullCreated(paths: readonly string[], workspace: WorkspacePort): Promise<CreatedFile[]> {
   try {
-    await session.refreshTree();
-    await session.sync.syncNow();
+    await workspace.refreshAndSync();
   } catch (error) {
     if (error instanceof CancellationError) {
       throw error;
     }
     return paths.map((p) => ({ path: p, local: null }));
   }
-  return paths.map((p) => ({ path: p, local: localFile(session, p) }));
-}
-
-function localFile(session: WorkspaceSession, projectPath: string): string | null {
-  const file = session.folder.resolve(projectPath);
-  if (!file) {
-    return null;
-  }
-  try {
-    const pulled =
-      fs.statSync(file).isFile() &&
-      session.bases.get(projectPath) !== undefined &&
-      !session.sync.isConflict(projectPath);
-    return pulled ? file : null;
-  } catch {
-    return null;
-  }
+  return paths.map((p) => ({
+    path: p,
+    local: workspace.isFileSynced(p) ? workspace.paths.resolve(p) : null,
+  }));
 }
