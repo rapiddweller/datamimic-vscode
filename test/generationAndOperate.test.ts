@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { artifactSaveTarget, artifactTarget } from '../src/core/generation/artifactTarget.js';
 import { GenerationApi, isValidArtifactPath } from '../src/core/generation/generationApi.js';
 import { GenerationRun } from '../src/core/generation/generationRun.js';
-import { startGeneration } from '../src/core/generation/startGeneration.js';
+import { GenerationRunRegistry, startGeneration } from '../src/core/generation/index.js';
 import {
   OPERATE_FORMATS,
   OperateRequest,
@@ -212,6 +212,7 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
     await sessions.login(platform.origin, platform.validEmail, platform.validPassword);
     const http = new PlatformHttp(sessions, 'pre-client');
     const api = new GenerationApi(http);
+    const runs = new GenerationRunRegistry({ api });
     const folder = new ProjectFolder(path.join(tempRoot, 'pre-folder'));
     const workspace: WorkspacePort = new WorkspaceSession(
       'p-pre',
@@ -232,14 +233,12 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
         auth,
         taskType: 'standard',
         api,
+        runs,
         currentAuthContext: () => sessions.currentContext(),
         editorSaver: { saveDirtyDocuments: async () => ({ savedPaths: [], failed: [] }) },
       });
       expect(ok.kind).toBe('started');
       expect(platform.tasks.size).toBe(1);
-      if (ok.kind === 'started') {
-        ok.run.close();
-      }
 
       // 2. Failed editor save blocks normal start (no dispatch without override)
       const saveBlocked = await startGeneration({
@@ -247,6 +246,7 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
         auth,
         taskType: 'standard',
         api,
+        runs,
         currentAuthContext: () => sessions.currentContext(),
         editorSaver: {
           saveDirtyDocuments: async () => ({
@@ -291,6 +291,7 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
         auth,
         taskType: 'standard',
         api,
+        runs,
         currentAuthContext: () => sessions.currentContext(),
         editorSaver: {
           saveDirtyDocuments: async () => ({
@@ -309,6 +310,7 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
         auth,
         taskType: 'standard',
         api,
+        runs,
         currentAuthContext: () => sessions.currentContext(),
         editorSaver: {
           saveDirtyDocuments: async () => ({
@@ -320,9 +322,6 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
       });
       expect(overridden.kind).toBe('started');
       expect(platform.tasks.size).toBe(2);
-      if (overridden.kind === 'started') {
-        overridden.run.close();
-      }
 
       // 6. Context change between flush and dispatch blocks and cannot be overridden
       let ctx = sessions.currentContext();
@@ -331,6 +330,7 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
         auth,
         taskType: 'standard',
         api,
+        runs,
         currentAuthContext: () => ctx,
         editorSaver: {
           saveDirtyDocuments: async () => {
@@ -354,6 +354,7 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
         auth,
         taskType: 'standard',
         api,
+        runs,
         currentAuthContext: () => sessions.currentContext(),
         confirmOverride: async () => 'proceed',
       });
@@ -364,6 +365,7 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
       }
       expect(platform.tasks.size).toBe(2);
     } finally {
+      runs.dispose();
       await workspace.beginShutdown(true);
     }
   });

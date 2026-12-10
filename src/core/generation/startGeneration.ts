@@ -5,7 +5,11 @@
 import type { AuthSessionContext } from '../platform/index.js';
 import type { EditorSavePort, SyncIssue, WorkspacePort } from '../workspace/index.js';
 import type { GenerationApi, TaskType } from './generationApi.js';
-import { GenerationRun } from './generationRun.js';
+import {
+  type GenerationRunRegistry,
+  type ObservedGenerationRun,
+  type RunRef,
+} from './runRegistry.js';
 
 export type StartGenerationDecision = 'proceed' | 'cancel';
 
@@ -14,6 +18,7 @@ export interface StartGenerationInput {
   readonly auth: AuthSessionContext;
   readonly taskType: TaskType;
   readonly api: GenerationApi;
+  readonly runs: GenerationRunRegistry;
   readonly currentAuthContext: () => AuthSessionContext | null;
   readonly editorSaver?: EditorSavePort;
   readonly flushTimeoutMs?: number;
@@ -22,7 +27,12 @@ export interface StartGenerationInput {
 }
 
 export type StartGenerationResult =
-  | { readonly kind: 'started'; readonly run: GenerationRun; readonly taskId: string }
+  | {
+      readonly kind: 'started';
+      readonly run: ObservedGenerationRun;
+      readonly ref: RunRef;
+      readonly taskId: string;
+    }
   | { readonly kind: 'cancelled' }
   | { readonly kind: 'blocked'; readonly issues: readonly SyncIssue[]; readonly overridable: boolean };
 
@@ -113,7 +123,11 @@ export async function startGeneration(input: StartGenerationInput): Promise<Star
   const boundApi = input.api.boundTo(input.auth.origin);
   const startedAt = Date.now();
   const dispatch = await boundApi.dispatch(input.workspace.project.projectId, input.taskType);
-  const run = new GenerationRun(boundApi, input.workspace.project.projectId, dispatch.taskId, startedAt);
-  run.awaitVisibility();
-  return { kind: 'started', run, taskId: dispatch.taskId };
+  const ref: RunRef = {
+    project: input.workspace.project,
+    taskId: dispatch.taskId,
+    auth: input.auth,
+  };
+  const run = input.runs.observe(ref, { startedAt, awaitVisibility: true });
+  return { kind: 'started', run, ref, taskId: dispatch.taskId };
 }
