@@ -11,7 +11,6 @@ import {
   StreamState,
   type SyncedFileRef,
   UploadFailure,
-  type WorkspacePort,
   type WorkspaceUpdate,
 } from '../core/workspace/index.js';
 import type { ActiveWorkspace, DatamimicPlatformService } from './platformService.js';
@@ -655,24 +654,6 @@ export class EditingController
     if (picked) {
       await picked.action();
     }
-  }
-
-  /** Saves all dirty documents in the project folder, syncs, and returns any unconfirmed or conflicted paths. */
-  async flushPlatformEdits(workspace: WorkspacePort): Promise<ReadonlySet<string>> {
-    for (const doc of vscode.workspace.textDocuments) {
-      if (doc.isDirty && doc.uri.scheme === 'file' && workspace.paths.pathOf(doc.uri.fsPath) !== null) {
-        await doc.save();
-      }
-    }
-
-    return vscode.window.withProgress(
-      {
-        location: vscode.ProgressLocation.Notification,
-        title: 'Saving DATAMIMIC files to the platform…',
-        cancellable: false,
-      },
-      async () => workspace.flushPending(15_000),
-    );
   }
 
   private resolveTargetRef(localPath?: string): SyncedFileRef | null {

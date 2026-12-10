@@ -63,6 +63,43 @@ export type FileResolution =
   | { readonly kind: 'restoreMissing'; readonly paths: readonly string[] }
   | { readonly kind: 'deleteMissing'; readonly paths: readonly string[] };
 
+/** One dirty document that failed to save before a workspace flush. */
+export interface EditorSaveFailure {
+  readonly path: string;
+  readonly reason: string;
+}
+
+/** Result of saving dirty IDE documents belonging to a workspace. */
+export interface EditorSaveResult {
+  readonly savedPaths: readonly string[];
+  readonly failed: readonly EditorSaveFailure[];
+}
+
+/** Narrow IDE adapter port for saving dirty documents before a flush. */
+export interface EditorSavePort {
+  saveDirtyDocuments(paths: WorkspacePathMapper): Promise<EditorSaveResult>;
+}
+
+/** Explicit reason a workspace flush did not confirm all files on the platform. */
+export type SyncIssue =
+  | { readonly kind: 'saveFailed'; readonly path: string; readonly reason: string }
+  | { readonly kind: 'conflict'; readonly path: string }
+  | { readonly kind: 'uploadFailed'; readonly path: string; readonly message: string }
+  | { readonly kind: 'uploadPending'; readonly path: string }
+  | { readonly kind: 'syncFailed'; readonly message: string }
+  | { readonly kind: 'timeout'; readonly paths: readonly string[] }
+  | { readonly kind: 'staleContext'; readonly reason: string };
+
+/** Explicit outcome of flushing dirty saves and pending uploads to the platform. */
+export type FlushResult =
+  | { readonly kind: 'synchronized' }
+  | { readonly kind: 'blocked'; readonly issues: readonly SyncIssue[] };
+
+export interface FlushOptions {
+  readonly editorSaver?: EditorSavePort;
+  readonly timeoutMs?: number;
+}
+
 /**
  * Typed public API of an active synced Workspace.
  * Hides ProjectSync, LockService, FileSaver, FileBases, and ProjectFolder behind one owner.
@@ -83,8 +120,8 @@ export interface WorkspacePort {
   getFileState(projectPath: string): FileState;
   resolveFileIssue(resolution: FileResolution): Promise<void>;
   requestLeaseIfNeeded(projectPath: string): void;
-  /** Temporary flush-facing operation preserving generation precondition behavior for ARCH-05. */
-  flushPending(timeoutMs?: number): Promise<ReadonlySet<string>>;
+  /** Saves dirty documents (when an editor saver is provided), syncs, awaits uploads, and reports explicit blockers. */
+  flush(options?: FlushOptions): Promise<FlushResult>;
   /** Reports whether [projectPath] is present locally, recorded as synced, and not in conflict. */
   isFileSynced(projectPath: string): boolean;
   subscribe(listener: WorkspaceUpdateListener): () => void;

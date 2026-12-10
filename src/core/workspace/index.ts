@@ -32,9 +32,15 @@ export {
 export { StreamState, type LockProjection, type OwnerRelation } from './workspaceEvents.js';
 export {
   parseProjectPath,
+  type EditorSaveFailure,
+  type EditorSavePort,
+  type EditorSaveResult,
   type FileEvent,
   type FileResolution,
   type FileState,
+  type FlushOptions,
+  type FlushResult,
+  type SyncIssue,
   type SyncedFileRef,
   type WorkspacePathMapper,
   type WorkspacePort,
