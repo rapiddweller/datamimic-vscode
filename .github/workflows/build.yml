@@ -106,13 +106,21 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist-vsix/*.vsix --title "DATAMIMIC for VS Code $version" --notes-file notes.md
 
       - name: Publish to Visual Studio Marketplace
-        if: ${{ secrets.VSCE_PAT != '' }}
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: npx vsce publish --packagePath dist-vsix/*.vsix -p "$VSCE_PAT"
+        run: |
+          if [[ -z "$VSCE_PAT" ]]; then
+            echo "VSCE_PAT is not set; skipping Visual Studio Marketplace publish."
+            exit 0
+          fi
+          npx vsce publish --packagePath dist-vsix/*.vsix -p "$VSCE_PAT"
 
       - name: Publish to Open VSX Registry (Cursor, Windsurf, VSCodium)
-        if: ${{ secrets.OVSX_PAT != '' }}
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
-        run: npx --yes ovsx publish dist-vsix/*.vsix -p "$OVSX_PAT"
+        run: |
+          if [[ -z "$OVSX_PAT" ]]; then
+            echo "OVSX_PAT is not set; skipping Open VSX Registry publish."
+            exit 0
+          fi
+          npx --yes ovsx publish dist-vsix/*.vsix -p "$OVSX_PAT"
