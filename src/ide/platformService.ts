@@ -17,25 +17,20 @@ import {
 import {
   type AuthSessionContext,
   type PlatformTransportPort,
-  type ProjectRef,
   createFeatureTransport,
-  createProjectRef,
 } from '../core/platform/index.js';
 import { PlatformHttp, type PlatformOrigin } from '../core/platformHttp.js';
 import { type PlatformProject, ProjectsApi } from '../core/projectsApi.js';
 import { AccountApi, type PlatformUser, SessionService } from '../core/sessionService.js';
 import {
-  type FolderIdentity,
-  type LocalEditor,
+  type ConnectedWorkspace,
+  type DetectedProjectFolder,
   LocksApi,
-  ProjectFolder,
-  type SyncClaim,
   type SyncedFileRef,
   UploadTaskApi,
   WorkspaceApi,
-  type WorkspacePathMapper,
-  type WorkspacePort,
-  WorkspaceSession,
+  WorkspaceManager,
+  type WorkspaceState,
   type WorkspaceUpdate,
 } from '../core/workspace/index.js';
 
@@ -46,13 +41,8 @@ export type AuthState =
   | { readonly kind: 'signedOut' }
   | { readonly kind: 'signedIn'; readonly origin: PlatformOrigin; readonly user: PlatformUser };
 
-export interface ActiveWorkspace {
-  readonly identity: FolderIdentity;
-  readonly project: ProjectRef;
-  readonly paths: WorkspacePathMapper;
-  readonly workspace: WorkspacePort;
-  readonly claim: SyncClaim;
-}
+/** Transitional alias for the active connected workspace owned by WorkspaceManager. */
+export type ActiveWorkspace = ConnectedWorkspace;
 
 function productCode(): string {
   return vscode.env.appName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'vscode';
@@ -81,9 +71,13 @@ export class DatamimicPlatformService implements vscode.Disposable {
   public readonly lsp: LspApi;
   public readonly projectTokens: ProjectTokensApi;
   public readonly mcpAccess: McpAccess;
+  public readonly workspaceManager: WorkspaceManager;
 
   private readonly onAuthChangedEmitter = new vscode.EventEmitter<AuthState>();
   public readonly onAuthChanged = this.onAuthChangedEmitter.event;
+
+  private readonly onWorkspaceStateChangedEmitter = new vscode.EventEmitter<WorkspaceState>();
+  public readonly onWorkspaceStateChanged = this.onWorkspaceStateChangedEmitter.event;
 
   private readonly onWorkspaceChangedEmitter = new vscode.EventEmitter<ActiveWorkspace | null>();
   public readonly onWorkspaceChanged = this.onWorkspaceChangedEmitter.event;
@@ -95,9 +89,8 @@ export class DatamimicPlatformService implements vscode.Disposable {
   public readonly onWorkspaceUpdate = this.onWorkspaceUpdateEmitter.event;
 
   private currentAuth: AuthState = { kind: 'unknown' };
-  private active: ActiveWorkspace | null = null;
-  private detectedFolder: { folder: ProjectFolder; identity: FolderIdentity } | null = null;
-  private unsubWorkspaceUpdates: (() => void) | null = null;
+  private detectedFolder: DetectedProjectFolder | null = null;
+  private lastPublishedActive: ActiveWorkspace | null = null;
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(context: vscode.ExtensionContext) {
@@ -105,6 +98,7 @@ export class DatamimicPlatformService implements vscode.Disposable {
     this.disposables.push(
       this.output,
       this.onAuthChangedEmitter,
+      this.onWorkspaceStateChangedEmitter,
       this.onWorkspaceChangedEmitter,
       this.onWorkspaceUpdateEmitter,
     );
@@ -156,7 +150,45 @@ export class DatamimicPlatformService implements vscode.Disposable {
       },
     );
 
+    this.workspaceManager = new WorkspaceManager({
+      workspaceApi: this.workspaceApi,
+      locksApi: this.locksApi,
+      sessions: this.sessions,
+      clientBindingId: this.clientBindingId,
+      editor: {
+        hasUnsavedEdits: (localFile) => {
+          const resolved = path.resolve(localFile);
+          return vscode.workspace.textDocuments.some(
+            (doc) => doc.uri.scheme === 'file' && path.resolve(doc.uri.fsPath) === resolved && doc.isDirty,
+          );
+        },
+        filesChanged: () => {
+          // VS Code automatically reloads clean buffers when files change atomically on disk.
+        },
+      },
+      log: (msg) => this.log(msg),
+    });
+
+    const unsubState = this.workspaceManager.subscribeState((state) => {
+      this.onWorkspaceStateChangedEmitter.fire(state);
+      const nextActive = state.kind === 'connected' ? state.active : null;
+      if (state.kind === 'failed') {
+        void vscode.window.showWarningMessage(state.reason);
+      }
+      if (nextActive !== this.lastPublishedActive) {
+        this.lastPublishedActive = nextActive;
+        void vscode.commands.executeCommand('setContext', 'datamimic.projectConnected', nextActive !== null);
+        this.onWorkspaceChangedEmitter.fire(nextActive);
+      }
+    });
+
+    const unsubUpdates = this.workspaceManager.subscribeUpdates(({ active, update }) => {
+      this.onWorkspaceUpdateEmitter.fire({ workspace: active, update });
+    });
+
     this.disposables.push(
+      { dispose: unsubState },
+      { dispose: unsubUpdates },
       vscode.workspace.onDidChangeWorkspaceFolders(() => {
         void this.reconcileActiveWorkspace();
       }),
@@ -172,11 +204,15 @@ export class DatamimicPlatformService implements vscode.Disposable {
     return this.sessions.currentContext();
   }
 
-  get activeWorkspace(): ActiveWorkspace | null {
-    return this.active;
+  get workspaceState(): WorkspaceState {
+    return this.workspaceManager.state;
   }
 
-  get detectedProject(): { folder: ProjectFolder; identity: FolderIdentity } | null {
+  get activeWorkspace(): ActiveWorkspace | null {
+    return this.workspaceManager.active;
+  }
+
+  get detectedProject(): DetectedProjectFolder | null {
     return this.detectedFolder;
   }
 
@@ -226,30 +262,13 @@ export class DatamimicPlatformService implements vscode.Disposable {
 
   /** Downloads a platform project into ~/DATAMIMIC/<host>/<name>-<id> and opens it in a VS Code window. */
   async openProject(project: PlatformProject): Promise<void> {
-    const auth = this.currentAuth;
-    if (auth.kind !== 'signedIn') {
+    const authContext = this.sessions.currentContext();
+    if (this.currentAuth.kind !== 'signedIn' || !authContext) {
       throw new Error('Sign in to a DATAMIMIC Platform first.');
     }
 
     const baseDir = this.projectsBaseDirectory();
-    const targetDir = ProjectFolder.locationFor(baseDir, auth.origin, project);
-
-    // If this window already has that folder open, just ensure it is synced.
-    if (this.active && this.active.paths.root === path.resolve(targetDir)) {
-      await this.active.workspace.refreshAndSync();
-      void vscode.window.showInformationMessage(`Project "${project.name}" is already open in this window.`);
-      return;
-    }
-
-    const folder = new ProjectFolder(targetDir);
-    const identity: FolderIdentity = {
-      origin: auth.origin,
-      projectId: project.id,
-      projectName: project.name,
-    };
-    const projectRef = createProjectRef(auth.origin, project.id);
-
-    await vscode.window.withProgress(
+    const prepared = await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
         title: `Opening DATAMIMIC project "${project.name}"`,
@@ -257,50 +276,32 @@ export class DatamimicPlatformService implements vscode.Disposable {
       },
       async (progress) => {
         progress.report({ message: 'Downloading project files…' });
-        const claim = folder.claimForSync();
-        try {
-          folder.initializeIdentity(identity);
-          const tempWorkspace: WorkspacePort = new WorkspaceSession(
-            project.id,
-            folder,
-            this.workspaceApi,
-            this.locksApi,
-            this.sessions,
-            this.clientBindingId,
-            {
-              hasUnsavedEdits: () => false,
-              filesChanged: () => {},
-            },
-            (msg) => this.log(msg),
-            projectRef,
-          );
-          try {
-            await tempWorkspace.syncNow();
-          } finally {
-            await tempWorkspace.beginShutdown(true);
-          }
-        } finally {
-          claim.close();
-        }
+        return this.workspaceManager.prepareProjectFolder(baseDir, project, authContext);
       },
     );
 
+    if (prepared.alreadyActive) {
+      void vscode.window.showInformationMessage(`Project "${project.name}" is already open in this window.`);
+      return;
+    }
+
     const openInNewWindow = (vscode.workspace.workspaceFolders?.length ?? 0) > 0;
-    await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(targetDir), {
+    await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(prepared.targetDir), {
       forceNewWindow: openInNewWindow,
     });
   }
 
   /** Maps a local URI or file path to its active synced file reference, if it belongs to the active project. */
   syncedFile(uriOrPath: vscode.Uri | string): SyncedFileRef | null {
-    if (!this.active) {
+    const active = this.workspaceManager.active;
+    if (!active) {
       return null;
     }
     const localPath = typeof uriOrPath === 'string' ? uriOrPath : uriOrPath.scheme === 'file' ? uriOrPath.fsPath : null;
     if (!localPath) {
       return null;
     }
-    return this.active.paths.syncedFile(localPath);
+    return active.paths.syncedFile(localPath);
   }
 
   projectsBaseDirectory(): string {
@@ -311,102 +312,22 @@ export class DatamimicPlatformService implements vscode.Disposable {
     return path.join(os.homedir(), 'DATAMIMIC');
   }
 
-  private detectWorkspaceFolder(): void {
-    this.detectedFolder = null;
-    for (const wf of vscode.workspace.workspaceFolders ?? []) {
-      if (wf.uri.scheme !== 'file') {
-        continue;
-      }
-      const folder = new ProjectFolder(wf.uri.fsPath);
-      const identity = folder.identity();
-      if (identity) {
-        this.detectedFolder = { folder, identity };
-        return;
-      }
-    }
+  private openFolderRoots(): string[] {
+    return (vscode.workspace.workspaceFolders ?? [])
+      .filter((wf) => wf.uri.scheme === 'file')
+      .map((wf) => wf.uri.fsPath);
+  }
+
+  private detectWorkspaceFolder(): string[] {
+    const roots = this.openFolderRoots();
+    this.detectedFolder = this.workspaceManager.detectProjectFolder(roots);
+    return roots;
   }
 
   async reconcileActiveWorkspace(): Promise<void> {
-    this.detectWorkspaceFolder();
-    const detected = this.detectedFolder;
-    const auth = this.currentAuth;
-
-    if (!detected || auth.kind !== 'signedIn' || !detected.identity.origin.equals(auth.origin)) {
-      await this.closeActiveWorkspace(auth.kind === 'signedIn');
-      if (detected && auth.kind === 'signedIn' && !detected.identity.origin.equals(auth.origin)) {
-        this.log(
-          `Workspace folder belongs to ${detected.identity.origin.value}, but signed in to ${auth.origin.value}.`,
-        );
-      }
-      return;
-    }
-
-    if (
-      this.active &&
-      this.active.paths.root === detected.folder.root &&
-      this.active.identity.projectId === detected.identity.projectId &&
-      this.active.identity.origin.equals(detected.identity.origin)
-    ) {
-      return;
-    }
-
-    await this.closeActiveWorkspace(true);
-
-    let claim: SyncClaim;
-    try {
-      claim = detected.folder.claimForSync();
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      this.log(`Could not claim folder for sync: ${detail}`);
-      void vscode.window.showWarningMessage(detail);
-      return;
-    }
-
-    const editor: LocalEditor = {
-      hasUnsavedEdits: (localFile) => {
-        const resolved = path.resolve(localFile);
-        return vscode.workspace.textDocuments.some(
-          (doc) => doc.uri.scheme === 'file' && path.resolve(doc.uri.fsPath) === resolved && doc.isDirty,
-        );
-      },
-      filesChanged: () => {
-        // VS Code automatically reloads clean buffers when files change atomically on disk.
-      },
-    };
-
-    const projectRef = createProjectRef(
-      detected.identity.origin,
-      detected.identity.projectId,
-    );
-
-    const workspacePort: WorkspacePort = new WorkspaceSession(
-      detected.identity.projectId,
-      detected.folder,
-      this.workspaceApi,
-      this.locksApi,
-      this.sessions,
-      this.clientBindingId,
-      editor,
-      (msg) => this.log(msg),
-      projectRef,
-    );
-
-    const workspace: ActiveWorkspace = {
-      identity: detected.identity,
-      project: projectRef,
-      paths: workspacePort.paths,
-      workspace: workspacePort,
-      claim,
-    };
-    this.active = workspace;
-    this.unsubWorkspaceUpdates = workspacePort.subscribe((update) => {
-      this.onWorkspaceUpdateEmitter.fire({ workspace, update });
-    });
-
-    await vscode.commands.executeCommand('setContext', 'datamimic.projectConnected', true);
-    this.log(`Connected workspace "${detected.identity.projectName}" (${detected.identity.projectId}).`);
-    workspacePort.start();
-    this.onWorkspaceChangedEmitter.fire(workspace);
+    const roots = this.detectWorkspaceFolder();
+    const authContext = this.currentAuth.kind === 'signedIn' ? this.sessions.currentContext() : null;
+    await this.workspaceManager.reconcile(roots, authContext);
   }
 
   private async handleSessionEnded(releaseLocks: boolean): Promise<void> {
@@ -422,24 +343,8 @@ export class DatamimicPlatformService implements vscode.Disposable {
   }
 
   private async closeActiveWorkspace(releaseLocks: boolean): Promise<void> {
-    const current = this.active;
-    if (!current) {
-      await vscode.commands.executeCommand('setContext', 'datamimic.projectConnected', false);
-      return;
-    }
-    this.active = null;
-    this.unsubWorkspaceUpdates?.();
-    this.unsubWorkspaceUpdates = null;
+    await this.workspaceManager.close(releaseLocks);
     await vscode.commands.executeCommand('setContext', 'datamimic.projectConnected', false);
-    this.onWorkspaceChangedEmitter.fire(null);
-    try {
-      await Promise.race([
-        current.workspace.beginShutdown(releaseLocks),
-        new Promise<void>((resolve) => setTimeout(resolve, 10_000)),
-      ]);
-    } finally {
-      current.claim.close();
-    }
   }
 
   private setAuth(next: AuthState): void {
