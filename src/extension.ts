@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 import * as vscode from 'vscode';
-import { GenerationRun } from './core/generation/generationRun.js';
+import type { ObservedGenerationRun } from './core/generation/index.js';
 import { signInInteractive, signOutInteractive } from './ide/authUi.js';
 import {
   generateModelFromFileCommand,
@@ -40,7 +40,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const mcp = new DatamimicMcpProvider(platform);
   mcpProvider = mcp;
 
-  const openRun = (run: GenerationRun, comment?: Parameters<GenerationPanelManager['openRun']>[1]) => {
+  const openRun = (run: ObservedGenerationRun, comment?: Parameters<GenerationPanelManager['openRun']>[1]) => {
     panels.openRun(run, comment);
     void tasksProvider.refresh();
   };
@@ -156,11 +156,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
     vscode.commands.registerCommand('datamimic.openTaskDetails', (node?: TaskTreeNode) => {
       const workspace = platform.activeWorkspace;
-      if (!workspace || !node || node.kind !== 'task') {
+      const auth = platform.currentAuthContext();
+      if (!workspace || !auth || !node || node.kind !== 'task') {
         return;
       }
-      const api = platform.generation.boundTo(workspace.identity.origin);
-      const run = new GenerationRun(api, workspace.identity.projectId, node.task.taskId);
+      const run = platform.generationRuns.observe({
+        project: workspace.project,
+        taskId: node.task.taskId,
+        auth,
+      });
       panels.openRun(run, node.task.comment);
     }),
 

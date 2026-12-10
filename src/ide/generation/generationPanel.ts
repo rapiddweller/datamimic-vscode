@@ -8,24 +8,28 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { safeUnlink } from '../../core/fsUtils.js';
-import { artifactSaveTarget } from '../../core/generation/artifactTarget.js';
 import {
   EMPTY_COMMENT,
+  type GenerationSnapshot,
   MAX_COMMENT_LENGTH,
+  type ObservedGenerationRun,
   type TaskArtifact,
   type TaskComment,
+  artifactSaveTarget,
   isSucceededStatus,
-} from '../../core/generation/generationApi.js';
-import type { GenerationRun, GenerationSnapshot } from '../../core/generation/generationRun.js';
-import { operateFormatOf } from '../../core/generation/operateRequest.js';
+  operateFormatOf,
+  runRefKey,
+} from '../../core/generation/index.js';
 import type { DatamimicPlatformService } from '../platformService.js';
 import { newNonce } from '../webviewHtml.js';
 import { openOperatePanel } from './operatePanel.js';
 
 interface TaskViewState {
+  readonly key: string;
   panel: vscode.WebviewPanel;
-  run: GenerationRun;
-  timer: ReturnType<typeof setInterval> | null;
+  run: ObservedGenerationRun;
+  unsubscribe: (() => void) | null;
+  terminalNotified: boolean;
   artifacts: TaskArtifact[];
   artifactsLoaded: boolean;
   artifactsError: string | null;
@@ -43,12 +47,21 @@ export class GenerationPanelManager implements vscode.Disposable {
     private readonly onHistoryChanged: () => void,
   ) {}
 
-  openRun(run: GenerationRun, initialComment: TaskComment = EMPTY_COMMENT): void {
-    const existing = this.openPanels.get(run.taskId);
+  openRun(run: ObservedGenerationRun, initialComment: TaskComment = EMPTY_COMMENT): void {
+    const key = runRefKey(run.ref);
+    const existing = this.openPanels.get(key);
     if (existing) {
       existing.savedComment = initialComment;
       existing.panel.reveal(vscode.ViewColumn.One);
-      void this.refreshView(existing);
+      if (existing.run !== run) {
+        // A new session epoch gives a new handle; move this view to the current observation.
+        this.releaseView(existing);
+        existing.run = run;
+        existing.terminalNotified = false;
+        this.subscribeView(existing);
+        return;
+      }
+      void existing.run.refreshNow().catch(() => {});
       return;
     }
 
@@ -60,16 +73,18 @@ export class GenerationPanelManager implements vscode.Disposable {
     );
 
     const view: TaskViewState = {
+      key,
       panel,
       run,
-      timer: null,
+      unsubscribe: null,
+      terminalNotified: false,
       artifacts: [],
       artifactsLoaded: false,
       artifactsError: null,
       savedComment: initialComment,
       commentError: null,
     };
-    this.openPanels.set(run.taskId, view);
+    this.openPanels.set(key, view);
 
     panel.webview.html = renderShellHtml(panel.webview);
 
@@ -77,30 +92,39 @@ export class GenerationPanelManager implements vscode.Disposable {
       void this.handleMessage(view, msg);
     });
 
+    // Closing the panel releases only this view's subscription; it never cancels the platform task.
     panel.onDidDispose(() => {
-      if (view.timer) {
-        clearInterval(view.timer);
-        view.timer = null;
-      }
-      view.run.close();
-      this.openPanels.delete(run.taskId);
+      this.releaseView(view);
+      this.openPanels.delete(key);
     });
 
-    void this.refreshView(view);
-    view.timer = setInterval(() => {
-      void this.refreshView(view);
-    }, 2_000);
-    view.timer.unref?.();
+    this.subscribeView(view);
+  }
+
+  private subscribeView(view: TaskViewState): void {
+    view.unsubscribe = view.run.subscribe((snapshot) => {
+      void this.renderSnapshot(view, snapshot);
+    });
+  }
+
+  private releaseView(view: TaskViewState): void {
+    const unsub = view.unsubscribe;
+    view.unsubscribe = null;
+    unsub?.();
   }
 
   private async refreshView(view: TaskViewState): Promise<void> {
-    let snapshot: GenerationSnapshot;
     try {
-      snapshot = await view.run.refresh();
+      await view.run.refreshNow();
     } catch {
-      return;
+      const latest = view.run.latest;
+      if (latest) {
+        await this.renderSnapshot(view, latest);
+      }
     }
+  }
 
+  private async renderSnapshot(view: TaskViewState, snapshot: GenerationSnapshot): Promise<void> {
     if (isSucceededStatus(snapshot.status) && !view.artifactsLoaded) {
       try {
         view.artifacts = await view.run.artifacts();
@@ -111,14 +135,13 @@ export class GenerationPanelManager implements vscode.Disposable {
       }
     }
 
-    if (!snapshot.needsRefresh && view.timer) {
-      clearInterval(view.timer);
-      view.timer = null;
+    if (!snapshot.needsRefresh && !view.terminalNotified) {
+      view.terminalNotified = true;
       this.onHistoryChanged();
     }
 
-    const draft = this.commentDrafts.has(view.run.taskId)
-      ? this.commentDrafts.get(view.run.taskId)!
+    const draft = this.commentDrafts.has(view.key)
+      ? this.commentDrafts.get(view.key)!
       : view.savedComment.text ?? '';
 
     void view.panel.webview.postMessage({
@@ -173,7 +196,7 @@ export class GenerationPanelManager implements vscode.Disposable {
         }
         break;
       case 'draftChanged':
-        this.commentDrafts.set(view.run.taskId, msg.text);
+        this.commentDrafts.set(view.key, msg.text);
         break;
       case 'saveComment':
         await this.saveComment(view, msg.text);
@@ -191,12 +214,6 @@ export class GenerationPanelManager implements vscode.Disposable {
   }
 
   private async saveComment(view: TaskViewState, text: string): Promise<void> {
-    const workspace = this.platform.activeWorkspace;
-    if (!workspace) {
-      view.commentError = 'No connected DATAMIMIC project.';
-      await this.refreshView(view);
-      return;
-    }
     const trimmed = text.trim();
     if (Array.from(trimmed).length > MAX_COMMENT_LENGTH) {
       view.commentError = `Comment must be at most ${MAX_COMMENT_LENGTH} characters.`;
@@ -204,15 +221,16 @@ export class GenerationPanelManager implements vscode.Disposable {
       return;
     }
     try {
-      const api = this.platform.generation.boundTo(workspace.identity.origin);
+      // Bind the comment update to the run's original origin, never the currently active workspace.
+      const api = this.platform.generation.boundTo(view.run.ref.auth.origin);
       const updated = await api.updateComment(view.run.projectId, view.run.taskId, trimmed);
       view.savedComment = updated;
       view.commentError = null;
-      this.commentDrafts.delete(view.run.taskId);
+      this.commentDrafts.delete(view.key);
       this.onHistoryChanged();
     } catch (error) {
       view.commentError = error instanceof Error ? error.message : String(error);
-      this.commentDrafts.set(view.run.taskId, text);
+      this.commentDrafts.set(view.key, text);
     }
     await this.refreshView(view);
   }
@@ -309,19 +327,18 @@ export class GenerationPanelManager implements vscode.Disposable {
   }
 
   private openOperate(view: TaskViewState, artifactPath: string): void {
-    const workspace = this.platform.activeWorkspace;
-    if (!workspace) {
-      return;
-    }
-    openOperatePanel(this.platform, workspace.identity.origin, view.run.projectId, view.run.taskId, artifactPath);
+    openOperatePanel(
+      this.platform,
+      view.run.ref.auth.origin,
+      view.run.projectId,
+      view.run.taskId,
+      artifactPath,
+    );
   }
 
   dispose(): void {
     for (const view of Array.from(this.openPanels.values())) {
-      if (view.timer) {
-        clearInterval(view.timer);
-      }
-      view.run.close();
+      this.releaseView(view);
       view.panel.dispose();
     }
     this.openPanels.clear();

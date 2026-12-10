@@ -139,6 +139,22 @@ describe('Architecture dependency rules', () => {
     }
   });
 
+  it('consumers outside src/core/generation use only the generation index and never construct GenerationRun', () => {
+    const generationDir = path.join(ROOT, 'src', 'core', 'generation');
+    const allSrcFiles = walkTsFiles(path.join(ROOT, 'src'));
+    for (const file of allSrcFiles) {
+      if (file.startsWith(generationDir)) {
+        continue;
+      }
+      const rel = path.relative(ROOT, file);
+      const text = fs.readFileSync(file, 'utf8');
+      expect(text, `${rel} must import Generation APIs via core/generation/index.js`).not.toMatch(
+        /from\s+['"][^'"]*core\/generation\/(?!index\.js['"])[^'"]+['"]/,
+      );
+      expect(text, `${rel} must observe runs through GenerationRunRegistry`).not.toMatch(/\bnew\s+GenerationRun\b/);
+    }
+  });
+
   it('generation IDE adapters do not depend on EditingController', () => {
     const genIdeFiles = walkTsFiles(path.join(ROOT, 'src', 'ide', 'generation'));
     expect(genIdeFiles.length).toBeGreaterThan(0);

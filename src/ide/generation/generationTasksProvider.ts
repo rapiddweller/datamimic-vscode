@@ -3,19 +3,16 @@
 // SPDX-License-Identifier: MIT
 
 import * as vscode from 'vscode';
-import { sleep } from '../../core/asyncUtils.js';
 import {
   type GenerationTask,
+  type ObservedGenerationRun,
   TASK_TYPES,
   type TaskType,
+  describeSyncIssues,
   isSucceededStatus,
   isTerminalStatus,
-} from '../../core/generation/generationApi.js';
-import { GenerationRun } from '../../core/generation/generationRun.js';
-import {
-  describeSyncIssues,
   startGeneration,
-} from '../../core/generation/startGeneration.js';
+} from '../../core/generation/index.js';
 import type { EditorSavePort, SyncIssue } from '../../core/workspace/index.js';
 import type { DatamimicPlatformService } from '../platformService.js';
 
@@ -225,7 +222,7 @@ export class DatamimicTaskProvider implements vscode.TaskProvider {
 
   constructor(
     private readonly platform: DatamimicPlatformService,
-    private readonly onRunStarted: (run: GenerationRun) => void,
+    private readonly onRunStarted: (run: ObservedGenerationRun) => void,
   ) {}
 
   provideTasks(): vscode.Task[] {
@@ -265,21 +262,38 @@ class GenerationPseudoterminal implements vscode.Pseudoterminal {
   public readonly onDidClose = this.closeEmitter.event;
 
   private closed = false;
-  private run: GenerationRun | null = null;
+  private finished = false;
+  private unsubscribe: (() => void) | null = null;
 
   constructor(
     private readonly platform: DatamimicPlatformService,
     private readonly taskType: TaskType,
-    private readonly onRunStarted: (run: GenerationRun) => void,
+    private readonly onRunStarted: (run: ObservedGenerationRun) => void,
   ) {}
 
   open(): void {
     void this.execute();
   }
 
+  /** Closing the terminal releases only its own subscription; it never cancels the platform task. */
   close(): void {
     this.closed = true;
-    this.run?.close();
+    this.release();
+  }
+
+  private release(): void {
+    const unsub = this.unsubscribe;
+    this.unsubscribe = null;
+    unsub?.();
+  }
+
+  private finish(code: number): void {
+    if (this.finished) {
+      return;
+    }
+    this.finished = true;
+    this.release();
+    this.closeEmitter.fire(code);
   }
 
   private writeLine(text: string): void {
@@ -294,39 +308,66 @@ class GenerationPseudoterminal implements vscode.Pseudoterminal {
       return;
     }
 
+    let run: ObservedGenerationRun | null;
     try {
       this.writeLine(`Syncing local files for "${workspace.identity.projectName}"…`);
-      const run = await prepareAndDispatchGeneration(this.platform, this.taskType);
-      if (!run) {
-        this.writeLine('Generation cancelled before dispatch.');
-        this.closeEmitter.fire(1);
-        return;
-      }
-      this.writeLine(`Accepted task ${run.taskId}.`);
-      this.run = run;
-      this.onRunStarted(run);
+      run = await prepareAndDispatchGeneration(this.platform, this.taskType);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.writeLine(`Generation failed: ${detail}`);
+      this.closeEmitter.fire(1);
+      return;
+    }
+    if (!run) {
+      this.writeLine('Generation cancelled before dispatch.');
+      this.closeEmitter.fire(1);
+      return;
+    }
+    if (this.closed) {
+      return;
+    }
+    this.writeLine(`Accepted task ${run.taskId}.`);
 
-      let printedChars = 0;
-      while (!this.closed) {
-        const snap = await run.refresh();
+    let printedChars = 0;
+    const unsubscribe = run.subscribe(
+      (snap) => {
+        if (this.closed || this.finished) {
+          return;
+        }
         if (snap.log.length > printedChars) {
           this.writeEmitter.fire(snap.log.slice(printedChars).replace(/\r?\n/g, '\r\n'));
           printedChars = snap.log.length;
         }
         if (!snap.needsRefresh) {
           this.writeLine('');
+          if (snap.unavailable) {
+            this.writeLine('Generation status is unavailable on the platform.');
+            this.finish(1);
+            return;
+          }
           this.writeLine(`Generation finished with status: ${snap.status ?? 'UNKNOWN'}`);
-          this.closeEmitter.fire(isSucceededStatus(snap.status) ? 0 : 1);
+          this.finish(isSucceededStatus(snap.status) ? 0 : 1);
+        }
+      },
+      () => {
+        if (this.closed || this.finished) {
           return;
         }
-        await sleep(2_000);
-      }
-      this.closeEmitter.fire(0);
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      this.writeLine(`Generation failed: ${detail}`);
-      this.closeEmitter.fire(1);
+        // Local observation ended (sign-out or shutdown). The platform task can still run.
+        this.writeLine('');
+        this.writeLine(
+          `Stopped watching task ${run.taskId}. Open it from the Generation Tasks view to see its status.`,
+        );
+        this.finish(1);
+      },
+    );
+    if (this.finished || this.closed) {
+      // The first callback already finished the terminal before the handle was stored.
+      unsubscribe();
+    } else {
+      this.unsubscribe = unsubscribe;
     }
+    this.onRunStarted(run);
   }
 }
 
@@ -344,7 +385,7 @@ async function confirmUnsyncedOverride(issues: readonly SyncIssue[]): Promise<'p
 async function prepareAndDispatchGeneration(
   platform: DatamimicPlatformService,
   taskType: TaskType,
-): Promise<GenerationRun | null> {
+): Promise<ObservedGenerationRun | null> {
   const workspace = platform.activeWorkspace;
   if (!workspace) {
     throw new Error('Open a synced DATAMIMIC project folder before generating data.');
@@ -366,6 +407,7 @@ async function prepareAndDispatchGeneration(
         auth,
         taskType,
         api: platform.generation,
+        runs: platform.generationRuns,
         currentAuthContext: () => platform.currentAuthContext(),
         editorSaver: vscodeEditorSavePort,
         flushTimeoutMs: 15_000,
@@ -393,7 +435,7 @@ async function prepareAndDispatchGeneration(
 /** Interactive generation launcher for the Command Palette and sidebar toolbar. */
 export async function launchGenerationInteractive(
   platform: DatamimicPlatformService,
-  onRunStarted: (run: GenerationRun) => void,
+  onRunStarted: (run: ObservedGenerationRun) => void,
 ): Promise<void> {
   const workspace = platform.activeWorkspace;
   if (!workspace) {

@@ -13,7 +13,7 @@ import {
   operateCommand,
   operateFormatOf,
   renderOperateResponse,
-} from '../../core/generation/operateRequest.js';
+} from '../../core/generation/index.js';
 import type { PlatformOrigin } from '../../core/platformHttp.js';
 import type { DatamimicPlatformService } from '../platformService.js';
 import { escapeHtml, newNonce, safeInlineJson } from '../webviewHtml.js';
