@@ -180,4 +180,18 @@ describe('Architecture dependency rules', () => {
       expect(text, `${rel} must not access raw GenerationApi`).not.toMatch(/\bGenerationApi\b/);
     }
   });
+
+  it('consumers outside src/core/lsp use only the lsp index and never touch the stream bridge or reconnector', () => {
+    const lspCoreDir = path.join(ROOT, 'src', 'core', 'lsp');
+    for (const file of walkTsFiles(path.join(ROOT, 'src'))) {
+      if (file.startsWith(lspCoreDir)) {
+        continue;
+      }
+      const rel = path.relative(ROOT, file);
+      const text = fs.readFileSync(file, 'utf8');
+      expect(text, `${rel} must import LSP APIs via core/lsp/index.js`).not.toMatch(
+        /from\s+['"][^'"]*core\/lsp\/(?!index\.js['"])[^'"]+['"]/,
+      );
+    }
+  });
 });
