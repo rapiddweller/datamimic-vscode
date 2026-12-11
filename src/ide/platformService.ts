@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { CreationService } from '../core/creation/index.js';
 import { GenerationService } from '../core/generation/index.js';
 import { LspApi } from '../core/lsp/hostedLsp.js';
 import {
@@ -67,6 +68,8 @@ export class DatamimicPlatformService implements vscode.Disposable {
   public readonly workspaceApi: WorkspaceApi;
   public readonly locksApi: LocksApi;
   public readonly uploadsApi: UploadTaskApi;
+  /** Single owner of creation wizard preparation, target checks, uploads, and post-create pull. */
+  public readonly creationService: CreationService;
   /** Single owner of generation start, run observation, history, comments, artifacts, and Operate. */
   public readonly generationService: GenerationService;
   public readonly lsp: LspApi;
@@ -129,6 +132,11 @@ export class DatamimicPlatformService implements vscode.Disposable {
     this.workspaceApi = new WorkspaceApi(this.http);
     this.locksApi = new LocksApi(this.http);
     this.uploadsApi = new UploadTaskApi(this.http);
+    this.creationService = new CreationService({
+      workspaceApi: this.workspaceApi,
+      uploadsApi: this.uploadsApi,
+      currentAuthContext: () => this.sessions.currentContext(),
+    });
     this.generationService = new GenerationService({
       http: this.http,
       currentAuthContext: () => this.sessions.currentContext(),
