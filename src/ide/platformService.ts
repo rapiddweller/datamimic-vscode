@@ -8,7 +8,8 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { CreationService } from '../core/creation/index.js';
 import { GenerationService } from '../core/generation/index.js';
-import { LspApi } from '../core/lsp/hostedLsp.js';
+import { LspApi, LspService, type LspClientHost, type LspTarget } from '../core/lsp/index.js';
+import type { FolderIdentity } from '../core/workspace/index.js';
 import {
   McpAccess,
   McpCredentialLock,
@@ -72,7 +73,7 @@ export class DatamimicPlatformService implements vscode.Disposable {
   public readonly creationService: CreationService;
   /** Single owner of generation start, run observation, history, comments, artifacts, and Operate. */
   public readonly generationService: GenerationService;
-  public readonly lsp: LspApi;
+  private readonly lspApi: LspApi;
   public readonly projectTokens: ProjectTokensApi;
   public readonly mcpAccess: McpAccess;
   public readonly workspaceManager: WorkspaceManager;
@@ -141,7 +142,7 @@ export class DatamimicPlatformService implements vscode.Disposable {
       http: this.http,
       currentAuthContext: () => this.sessions.currentContext(),
     });
-    this.lsp = new LspApi(this.http);
+    this.lspApi = new LspApi(this.http);
     this.projectTokens = new ProjectTokensApi(this.http);
 
     const mcpStore: McpCredentialStore = {
@@ -226,6 +227,25 @@ export class DatamimicPlatformService implements vscode.Disposable {
 
   get detectedProject(): DetectedProjectFolder | null {
     return this.detectedFolder;
+  }
+
+  /** The detected project folder as a narrow language server target (identity and read-only path mapping). */
+  lspTarget(): LspTarget | null {
+    const detected = this.detectedFolder;
+    return detected ? { identity: detected.identity, paths: detected.folder } : null;
+  }
+
+  /** Composition wiring: creates the single language server owner bound to this platform session. */
+  createLspService(host: LspClientHost, onTurnedOff: (identity: FolderIdentity) => void): LspService {
+    return new LspService({
+      api: this.lspApi,
+      sessions: this.sessions,
+      clientBindingId: this.clientBindingId,
+      currentAuthContext: () => this.sessions.currentContext(),
+      host,
+      log: (msg) => this.log(msg),
+      onTurnedOff,
+    });
   }
 
   log(message: string): void {
