@@ -8,15 +8,12 @@ import * as vscode from 'vscode';
 import { migrationFlows } from '../../core/creation/container/migrationFlows.js';
 import { modelFlows } from '../../core/creation/container/modelFlows.js';
 import { templateFlows } from '../../core/creation/container/templateFlows.js';
-import type { CreationFlow } from '../../core/creation/creationFlow.js';
 import {
+  type CreatedFile,
+  type CreationFlow,
   UploadFailedError,
-  createOnPlatform,
-  existingTargets,
-  pullCreated,
   sourceProblem,
-  withEmbeddedFiles,
-} from '../../core/creation/street/createFile.js';
+} from '../../core/creation/index.js';
 import { CancellationError, PlatformErrorCode, PlatformException } from '../../core/platformHttp.js';
 import type { ActiveWorkspace, DatamimicPlatformService } from '../platformService.js';
 import { showCreationPanel } from './truck/creationPanel.js';
@@ -63,30 +60,9 @@ function readTextSample(filePath: string, maxBytes: number): string {
   }
 }
 
-async function openCreatedAndNotify(paths: readonly string[], workspace: ActiveWorkspace): Promise<void> {
-  const pulled = await vscode.window.withProgress(
-    {
-      location: vscode.ProgressLocation.Notification,
-      title: 'Pulling created files from the DATAMIMIC Platform…',
-      cancellable: true,
-    },
-    async (_progress, token) => {
-      if (token.isCancellationRequested) {
-        return null;
-      }
-      return pullCreated(paths, workspace.workspace);
-    },
-  );
-
-  if (!pulled) {
-    void vscode.window.showInformationMessage(
-      `Created on the platform (${paths.join(', ')}). Sync continues in the background.`,
-    );
-    return;
-  }
-
-  const firstLocal = pulled.find((f) => f.local !== null)?.local;
-  const missingLocal = pulled.filter((f) => f.local === null).map((f) => f.path);
+async function openCreatedAndNotify(files: readonly CreatedFile[]): Promise<void> {
+  const firstLocal = files.find((f) => f.local !== null)?.local;
+  const missingLocal = files.filter((f) => f.local === null).map((f) => f.path);
 
   if (firstLocal) {
     const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(firstLocal));
@@ -106,7 +82,8 @@ export async function newFileFromTemplateCommand(
   resource?: vscode.Uri,
 ): Promise<void> {
   const workspace = platform.activeWorkspace;
-  if (!workspace) {
+  const auth = platform.currentAuthContext();
+  if (!workspace || !auth) {
     void vscode.window.showWarningMessage('Open a synced DATAMIMIC project folder first.');
     return;
   }
@@ -119,7 +96,7 @@ export async function newFileFromTemplateCommand(
         title: 'Loading DATAMIMIC file templates…',
         cancellable: false,
       },
-      () => platform.workspaceApi.templates(workspace.identity.projectId),
+      () => platform.creationService.loadTemplates(workspace.project, auth),
     );
     flows = templateFlows(templates);
   } catch (error) {
@@ -152,9 +129,25 @@ export async function newFileFromTemplateCommand(
       return;
     }
 
-    flowId = submission.flow.id;
+    flowId = submission.flowId;
     name = submission.name;
-    const request = submission.flow.toRequest(dir, submission.name, submission.values);
+
+    const prepared = await platform.creationService.prepare({
+      flows,
+      dir,
+      submission,
+      project: workspace.project,
+      auth,
+      checkExisting: false,
+    });
+    if (prepared.kind === 'invalid') {
+      bannerError = prepared.error;
+      continue;
+    }
+    if (prepared.kind === 'staleContext') {
+      void vscode.window.showWarningMessage(prepared.reason);
+      return;
+    }
 
     try {
       const result = await vscode.window.withProgress(
@@ -163,10 +156,19 @@ export async function newFileFromTemplateCommand(
           title: 'Creating file on DATAMIMIC Platform…',
           cancellable: false,
         },
-        () => createOnPlatform(request, platform.workspaceApi, platform.uploadsApi, workspace.workspace),
+        () =>
+          platform.creationService.execute({
+            request: prepared.request,
+            workspace: workspace.workspace,
+            auth,
+          }),
       );
+      if (result.kind === 'staleContext') {
+        void vscode.window.showWarningMessage(result.reason);
+        return;
+      }
       if (result.kind === 'created') {
-        await openCreatedAndNotify(result.paths, workspace);
+        await openCreatedAndNotify(result.files);
       }
       return;
     } catch (error) {
@@ -196,7 +198,8 @@ async function runFromFileWizard(
   },
 ): Promise<void> {
   const workspace = platform.activeWorkspace;
-  if (!workspace) {
+  const auth = platform.currentAuthContext();
+  if (!workspace || !auth) {
     void vscode.window.showWarningMessage('Open a synced DATAMIMIC project folder first.');
     return;
   }
@@ -266,23 +269,20 @@ async function runFromFileWizard(
       return;
     }
 
-    flowId = submission.flow.id;
+    flowId = submission.flowId;
     name = submission.name;
-    values = submission.values;
+    values = { ...submission.values };
 
-    let embeddedValues: Record<string, string>;
+    let prepared;
     try {
-      embeddedValues = withEmbeddedFiles(submission.flow.fields, submission.values);
-    } catch (error) {
-      bannerError = error instanceof Error ? error.message : String(error);
-      continue;
-    }
-
-    const request = submission.flow.toRequest(dir, submission.name, embeddedValues);
-
-    let existing: string[];
-    try {
-      existing = await existingTargets(request, platform.workspaceApi, workspace.workspace);
+      prepared = await platform.creationService.prepare({
+        flows,
+        dir,
+        submission,
+        project: workspace.project,
+        auth,
+        checkExisting: true,
+      });
     } catch (error) {
       void vscode.window.showErrorMessage(
         `Could not check existing platform files: ${error instanceof Error ? error.message : String(error)}`,
@@ -290,9 +290,18 @@ async function runFromFileWizard(
       return;
     }
 
-    if (existing.length > 0) {
+    if (prepared.kind === 'invalid') {
+      bannerError = prepared.error;
+      continue;
+    }
+    if (prepared.kind === 'staleContext') {
+      void vscode.window.showWarningMessage(prepared.reason);
+      return;
+    }
+
+    if (prepared.existingTargets.length > 0) {
       const replace = await vscode.window.showWarningMessage(
-        `The platform already has these files and will replace them:\n${existing.join('\n')}`,
+        `The platform already has these files and will replace them:\n${prepared.existingTargets.join('\n')}`,
         { modal: true },
         'Replace',
         'Back',
@@ -316,19 +325,26 @@ async function runFromFileWizard(
         },
         async (_progress, token) => {
           token.onCancellationRequested(() => abort.abort());
-          return createOnPlatform(request, platform.workspaceApi, platform.uploadsApi, workspace.workspace, {
+          return platform.creationService.execute({
+            request: prepared.request,
+            workspace: workspace.workspace,
+            auth,
             signal: abort.signal,
           });
         },
       );
 
+      if (result.kind === 'staleContext') {
+        void vscode.window.showWarningMessage(result.reason);
+        return;
+      }
       if (result.kind === 'stillRunning') {
         void vscode.window.showInformationMessage(
           `The platform is still running upload task ${result.taskId}. Generated files will sync automatically once it completes.`,
         );
         return;
       }
-      await openCreatedAndNotify(result.paths, workspace);
+      await openCreatedAndNotify(result.files);
       return;
     } catch (error) {
       if (error instanceof CancellationError) {
