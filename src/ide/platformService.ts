@@ -11,11 +11,12 @@ import { GenerationService } from '../core/generation/index.js';
 import { LspApi, LspService, type LspClientHost, type LspTarget } from '../core/lsp/index.js';
 import type { FolderIdentity } from '../core/workspace/index.js';
 import {
-  McpAccess,
-  McpCredentialLock,
   type McpCredentialStore,
-  ProjectTokensApi,
-} from '../core/mcp/mcpAccess.js';
+  type McpService,
+  type McpSettings,
+  type McpTarget,
+  createMcpService,
+} from '../core/mcp/index.js';
 import {
   type AuthSessionContext,
   type PlatformTransportPort,
@@ -74,8 +75,8 @@ export class DatamimicPlatformService implements vscode.Disposable {
   /** Single owner of generation start, run observation, history, comments, artifacts, and Operate. */
   public readonly generationService: GenerationService;
   private readonly lspApi: LspApi;
-  public readonly projectTokens: ProjectTokensApi;
-  public readonly mcpAccess: McpAccess;
+  private readonly mcpStore: McpCredentialStore;
+  private readonly mcpLockDir: string;
   public readonly workspaceManager: WorkspaceManager;
 
   private readonly onAuthChangedEmitter = new vscode.EventEmitter<AuthState>();
@@ -143,25 +144,14 @@ export class DatamimicPlatformService implements vscode.Disposable {
       currentAuthContext: () => this.sessions.currentContext(),
     });
     this.lspApi = new LspApi(this.http);
-    this.projectTokens = new ProjectTokensApi(this.http);
 
-    const mcpStore: McpCredentialStore = {
+    this.mcpStore = {
       load: async (key) => context.secrets.get(`datamimic.mcp.${key}`),
       save: async (key, value) => {
         await context.secrets.store(`datamimic.mcp.${key}`, value);
       },
     };
-    const lockDir = path.join(context.globalStorageUri.fsPath, 'mcp-locks');
-    this.mcpAccess = new McpAccess(
-      this.projectTokens,
-      productCode(),
-      mcpStore,
-      new McpCredentialLock(lockDir),
-      (msg) => {
-        this.log(`MCP warning: ${msg}`);
-        void vscode.window.showWarningMessage(msg);
-      },
-    );
+    this.mcpLockDir = path.join(context.globalStorageUri.fsPath, 'mcp-locks');
 
     this.workspaceManager = new WorkspaceManager({
       workspaceApi: this.workspaceApi,
@@ -233,6 +223,29 @@ export class DatamimicPlatformService implements vscode.Disposable {
   lspTarget(): LspTarget | null {
     const detected = this.detectedFolder;
     return detected ? { identity: detected.identity, paths: detected.folder } : null;
+  }
+
+  /** Composition wiring: creates the single MCP owner bound to this platform session. */
+  createMcpService(settings: () => McpSettings): McpService {
+    return createMcpService({
+      http: this.http,
+      productCode: productCode(),
+      store: this.mcpStore,
+      lockDir: this.mcpLockDir,
+      currentAuthContext: () => this.sessions.currentContext(),
+      settings,
+      log: (msg) => this.log(msg),
+      warn: (msg) => {
+        this.log(`MCP warning: ${msg}`);
+        void vscode.window.showWarningMessage(msg);
+      },
+    });
+  }
+
+  /** The active workspace as a narrow MCP target (project reference, name, and local root). */
+  mcpTarget(): McpTarget | null {
+    const active = this.workspaceManager.active;
+    return active ? { project: active.project, projectName: active.identity.projectName, root: active.paths.root } : null;
   }
 
   /** Composition wiring: creates the single language server owner bound to this platform session. */
