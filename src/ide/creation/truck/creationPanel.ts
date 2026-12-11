@@ -3,9 +3,14 @@
 // SPDX-License-Identifier: MIT
 
 import * as vscode from 'vscode';
-import type { CreationFlow, Field } from '../../../core/creation/creationFlow.js';
-import { embeddedProblem } from '../../../core/creation/street/createFile.js';
-import { targetPaths } from '../../../core/creation/street/creationRequest.js';
+import {
+  type CreationFlow,
+  type CreationSubmission,
+  type Field,
+  decodeCreationPanelMessage,
+  describeCreationFlow,
+  validateCreationSubmission,
+} from '../../../core/creation/index.js';
 import { escapeHtml, newNonce, safeInlineJson } from '../../webviewHtml.js';
 
 export interface CreationDialogInput {
@@ -18,32 +23,18 @@ export interface CreationDialogInput {
   readonly bannerError?: string | null;
 }
 
-export interface CreationDialogSubmission {
-  readonly flow: CreationFlow;
-  readonly name: string;
-  readonly values: Record<string, string>;
-}
-
-interface IncomingMessage {
-  type: 'selectFlow' | 'validate' | 'browseFile' | 'submit' | 'cancel';
-  flowId?: string;
-  name?: string;
-  values?: Record<string, string>;
-  fieldId?: string;
-}
-
 /**
  * Generic Truck webview dialog for creating DATAMIMIC files.
  * Displays any CreationFlow without referencing flow names or extension literals.
  */
-export function showCreationPanel(input: CreationDialogInput): Promise<CreationDialogSubmission | null> {
+export function showCreationPanel(input: CreationDialogInput): Promise<CreationSubmission | null> {
   if (input.flows.length === 0) {
     return Promise.resolve(null);
   }
 
-  return new Promise<CreationDialogSubmission | null>((resolve) => {
+  return new Promise<CreationSubmission | null>((resolve) => {
     let settled = false;
-    const finish = (result: CreationDialogSubmission | null) => {
+    const finish = (result: CreationSubmission | null) => {
       if (settled) {
         return;
       }
@@ -71,49 +62,19 @@ export function showCreationPanel(input: CreationDialogInput): Promise<CreationD
       ...(input.initialValues ?? {}),
     };
 
-    const serializeFlows = input.flows.map((f) => ({
-      id: f.id,
-      label: f.label,
-      initialName: f.initialName,
-      fields: f.fields,
-    }));
+    const serializeFlows = input.flows.map(describeCreationFlow);
 
     const computeValidation = (
       flow: CreationFlow,
       name: string,
       values: Record<string, string>,
     ): { error: string | null; targets: readonly string[] } => {
-      const nameErr = flow.nameProblem(name.trim());
-      if (nameErr) {
-        return { error: nameErr, targets: [] };
-      }
-      for (const field of flow.fields) {
-        const val = (values[field.id] ?? '').trim();
-        if (field.kind === 'text' && field.required && !val) {
-          return { error: `Enter ${field.label}.`, targets: [] };
-        }
-        if (field.kind === 'file') {
-          if (!val) {
-            return { error: `Choose ${field.label}.`, targets: [] };
-          }
-          const fileErr = embeddedProblem(val);
-          if (fileErr) {
-            return { error: fileErr, targets: [] };
-          }
-        }
-      }
-      try {
-        const previewValues = { ...values };
-        for (const field of flow.fields) {
-          if (field.kind === 'file') {
-            previewValues[field.id] = previewValues[field.id] ? 'embedded' : '';
-          }
-        }
-        const req = flow.toRequest(input.dir, name.trim(), previewValues);
-        return { error: null, targets: targetPaths(req) };
-      } catch (error) {
-        return { error: error instanceof Error ? error.message : String(error), targets: [] };
-      }
+      const check = validateCreationSubmission(input.flows, input.dir, {
+        flowId: flow.id,
+        name,
+        values,
+      });
+      return check.ok ? { error: null, targets: check.targets } : { error: check.error, targets: [] };
     };
 
     const sendState = (bannerError: string | null = null) => {
@@ -131,10 +92,14 @@ export function showCreationPanel(input: CreationDialogInput): Promise<CreationD
 
     panel.webview.html = renderCreationHtml(panel.webview, input.title, input.dir, serializeFlows);
 
-    panel.webview.onDidReceiveMessage(async (msg: IncomingMessage) => {
+    panel.webview.onDidReceiveMessage(async (raw: unknown) => {
+      const msg = decodeCreationPanelMessage(raw);
+      if (!msg) {
+        return;
+      }
       switch (msg.type) {
         case 'selectFlow': {
-          const next = msg.flowId ? flowMap.get(msg.flowId) : undefined;
+          const next = flowMap.get(msg.flowId);
           if (!next) {
             return;
           }
@@ -176,12 +141,16 @@ export function showCreationPanel(input: CreationDialogInput): Promise<CreationD
         case 'submit': {
           currentName = (msg.name ?? currentName).trim();
           currentValues = { ...currentValues, ...(msg.values ?? {}) };
-          const check = computeValidation(currentFlow, currentName, currentValues);
-          if (check.error) {
+          const check = validateCreationSubmission(input.flows, input.dir, {
+            flowId: currentFlow.id,
+            name: currentName,
+            values: currentValues,
+          });
+          if (!check.ok) {
             sendState(check.error);
             return;
           }
-          finish({ flow: currentFlow, name: currentName, values: { ...currentValues } });
+          finish({ flowId: check.flow.id, name: check.name, values: { ...check.values } });
           panel.dispose();
           break;
         }
