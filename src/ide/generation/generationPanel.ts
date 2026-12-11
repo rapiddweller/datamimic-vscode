@@ -10,12 +10,14 @@ import * as vscode from 'vscode';
 import { safeUnlink } from '../../core/fsUtils.js';
 import {
   EMPTY_COMMENT,
+  type GenerationPanelMessage,
   type GenerationSnapshot,
   MAX_COMMENT_LENGTH,
   type ObservedGenerationRun,
   type TaskArtifact,
   type TaskComment,
   artifactSaveTarget,
+  decodeGenerationPanelMessage,
   isSucceededStatus,
   operateFormatOf,
   runRefKey,
@@ -88,7 +90,11 @@ export class GenerationPanelManager implements vscode.Disposable {
 
     panel.webview.html = renderShellHtml(panel.webview);
 
-    panel.webview.onDidReceiveMessage((msg: WebviewMessage) => {
+    panel.webview.onDidReceiveMessage((raw: unknown) => {
+      const msg = decodeGenerationPanelMessage(raw);
+      if (!msg) {
+        return;
+      }
       void this.handleMessage(view, msg);
     });
 
@@ -127,7 +133,7 @@ export class GenerationPanelManager implements vscode.Disposable {
   private async renderSnapshot(view: TaskViewState, snapshot: GenerationSnapshot): Promise<void> {
     if (isSucceededStatus(snapshot.status) && !view.artifactsLoaded) {
       try {
-        view.artifacts = await view.run.artifacts();
+        view.artifacts = await this.platform.generationService.artifacts(view.run.ref);
         view.artifactsLoaded = true;
         view.artifactsError = null;
       } catch (error) {
@@ -178,7 +184,7 @@ export class GenerationPanelManager implements vscode.Disposable {
     });
   }
 
-  private async handleMessage(view: TaskViewState, msg: WebviewMessage): Promise<void> {
+  private async handleMessage(view: TaskViewState, msg: GenerationPanelMessage): Promise<void> {
     switch (msg.type) {
       case 'refresh':
         view.artifactsLoaded = false;
@@ -186,7 +192,7 @@ export class GenerationPanelManager implements vscode.Disposable {
         break;
       case 'stop':
         try {
-          await view.run.stop();
+          await this.platform.generationService.stop(view.run.ref);
           await this.refreshView(view);
           this.onHistoryChanged();
         } catch (error) {
@@ -221,9 +227,7 @@ export class GenerationPanelManager implements vscode.Disposable {
       return;
     }
     try {
-      // Bind the comment update to the run's original origin, never the currently active workspace.
-      const api = this.platform.generation.boundTo(view.run.ref.auth.origin);
-      const updated = await api.updateComment(view.run.projectId, view.run.taskId, trimmed);
+      const updated = await this.platform.generationService.updateComment(view.run.ref, trimmed);
       view.savedComment = updated;
       view.commentError = null;
       this.commentDrafts.delete(view.key);
@@ -278,7 +282,12 @@ export class GenerationPanelManager implements vscode.Disposable {
         },
         async (_progress, token) => {
           await streamToFileAtomic(finalTarget, async (out) =>
-            view.run.downloadArtifact(artifactPath, out, () => !token.isCancellationRequested),
+            this.platform.generationService.downloadArtifact(
+              view.run.ref,
+              artifactPath,
+              out,
+              () => !token.isCancellationRequested,
+            ),
           );
         },
       );
@@ -314,7 +323,11 @@ export class GenerationPanelManager implements vscode.Disposable {
         },
         async (_progress, token) => {
           await streamToFileAtomic(picked.fsPath, async (out) =>
-            view.run.downloadArtifacts(out, () => !token.isCancellationRequested),
+            this.platform.generationService.downloadArtifacts(
+              view.run.ref,
+              out,
+              () => !token.isCancellationRequested,
+            ),
           );
         },
       );
@@ -327,13 +340,7 @@ export class GenerationPanelManager implements vscode.Disposable {
   }
 
   private openOperate(view: TaskViewState, artifactPath: string): void {
-    openOperatePanel(
-      this.platform,
-      view.run.ref.auth.origin,
-      view.run.projectId,
-      view.run.taskId,
-      artifactPath,
-    );
+    openOperatePanel(this.platform.generationService, view.run.ref, artifactPath);
   }
 
   dispose(): void {
@@ -368,15 +375,6 @@ async function streamToFileAtomic(
     throw error;
   }
 }
-
-type WebviewMessage =
-  | { type: 'refresh' }
-  | { type: 'stop' }
-  | { type: 'draftChanged'; text: string }
-  | { type: 'saveComment'; text: string }
-  | { type: 'saveArtifact'; artifactPath: string; openAfter: boolean }
-  | { type: 'downloadAll' }
-  | { type: 'operate'; artifactPath: string };
 
 function renderShellHtml(webview: vscode.Webview): string {
   const nonce = newNonce();

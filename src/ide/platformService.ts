@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { GenerationApi, GenerationRunRegistry } from '../core/generation/index.js';
+import { GenerationService } from '../core/generation/index.js';
 import { LspApi } from '../core/lsp/hostedLsp.js';
 import {
   McpAccess,
@@ -67,9 +67,8 @@ export class DatamimicPlatformService implements vscode.Disposable {
   public readonly workspaceApi: WorkspaceApi;
   public readonly locksApi: LocksApi;
   public readonly uploadsApi: UploadTaskApi;
-  public readonly generation: GenerationApi;
-  /** Single owner of generation run observations shared by tasks and panels. */
-  public readonly generationRuns: GenerationRunRegistry;
+  /** Single owner of generation start, run observation, history, comments, artifacts, and Operate. */
+  public readonly generationService: GenerationService;
   public readonly lsp: LspApi;
   public readonly projectTokens: ProjectTokensApi;
   public readonly mcpAccess: McpAccess;
@@ -130,8 +129,10 @@ export class DatamimicPlatformService implements vscode.Disposable {
     this.workspaceApi = new WorkspaceApi(this.http);
     this.locksApi = new LocksApi(this.http);
     this.uploadsApi = new UploadTaskApi(this.http);
-    this.generation = new GenerationApi(this.http);
-    this.generationRuns = new GenerationRunRegistry({ api: this.generation });
+    this.generationService = new GenerationService({
+      http: this.http,
+      currentAuthContext: () => this.sessions.currentContext(),
+    });
     this.lsp = new LspApi(this.http);
     this.projectTokens = new ProjectTokensApi(this.http);
 
@@ -354,14 +355,14 @@ export class DatamimicPlatformService implements vscode.Disposable {
     this.currentAuth = next;
     if (next.kind !== 'signedIn') {
       // Stop local observation of runs that belong to the ended session.
-      this.generationRuns.invalidateSession();
+      this.generationService.invalidateSession();
     }
     void vscode.commands.executeCommand('setContext', 'datamimic.signedIn', next.kind === 'signedIn');
     this.onAuthChangedEmitter.fire(next);
   }
 
   async shutdown(): Promise<void> {
-    this.generationRuns.dispose();
+    this.generationService.dispose();
     await this.closeActiveWorkspace(this.currentAuth.kind === 'signedIn');
   }
 

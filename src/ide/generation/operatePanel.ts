@@ -7,34 +7,20 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
-  type NotMatchedAction,
+  type GenerationService,
   OperateRequest,
-  type OperateRow,
+  type RunRef,
+  decodeOperatePanelMessage,
   operateCommand,
   operateFormatOf,
   renderOperateResponse,
 } from '../../core/generation/index.js';
-import type { PlatformOrigin } from '../../core/platformHttp.js';
-import type { DatamimicPlatformService } from '../platformService.js';
 import { escapeHtml, newNonce, safeInlineJson } from '../webviewHtml.js';
-
-interface OperateMessage {
-  type: 'preview' | 'copyCurl' | 'saveBody' | 'runNow' | 'buildCommand';
-  taskRef?: string;
-  action?: NotMatchedAction;
-  rows?: OperateRow[];
-  opName?: string;
-  opPath?: string;
-  opValue?: string;
-  rowIndex?: number;
-}
 
 /** Opens the Artifact Operate API curl builder & Run Now webview for an XML or JSON artifact. */
 export function openOperatePanel(
-  platform: DatamimicPlatformService,
-  origin: PlatformOrigin,
-  projectId: string,
-  taskId: string,
+  generation: GenerationService,
+  ref: RunRef,
   artifactPath: string,
 ): void {
   const format = operateFormatOf(artifactPath);
@@ -50,12 +36,20 @@ export function openOperatePanel(
     { enableScripts: true, retainContextWhenHidden: true },
   );
 
-  panel.webview.html = renderOperateHtml(panel.webview, origin.value, projectId, taskId, artifactPath, format);
+  panel.webview.html = renderOperateHtml(
+    panel.webview,
+    ref.project.origin.value,
+    ref.project.projectId,
+    ref.taskId,
+    artifactPath,
+    format,
+  );
 
-  panel.webview.onDidReceiveMessage(async (msg: OperateMessage) => {
-    const taskRef = msg.taskRef === 'latest' ? 'latest' : taskId;
-    const action: NotMatchedAction = msg.action === 'error' ? 'error' : 'warn';
-    const rows: OperateRow[] = msg.rows ?? [];
+  panel.webview.onDidReceiveMessage(async (raw: unknown) => {
+    const msg = decodeOperatePanelMessage(raw);
+    if (!msg) {
+      return;
+    }
 
     if (msg.type === 'buildCommand') {
       const op = format.operations.find((o) => o.name === msg.opName);
@@ -63,12 +57,12 @@ export function openOperatePanel(
         return;
       }
       try {
-        const cmd = operateCommand(op, msg.opPath ?? '', msg.opValue ?? '');
-        void panel.webview.postMessage({ type: 'commandBuilt', rowIndex: msg.rowIndex ?? 0, command: cmd, error: null });
+        const cmd = operateCommand(op, msg.opPath, msg.opValue);
+        void panel.webview.postMessage({ type: 'commandBuilt', rowIndex: msg.rowIndex, command: cmd, error: null });
       } catch (error) {
         void panel.webview.postMessage({
           type: 'commandBuilt',
-          rowIndex: msg.rowIndex ?? 0,
+          rowIndex: msg.rowIndex,
           command: null,
           error: error instanceof Error ? error.message : String(error),
         });
@@ -76,12 +70,14 @@ export function openOperatePanel(
       return;
     }
 
-    const request = new OperateRequest(artifactPath, action, rows);
+    const targetTask = msg.taskRef === 'latest' ? 'latest' : 'task';
+    const taskSegment = targetTask === 'latest' ? 'latest' : ref.taskId;
+    const request = new OperateRequest(artifactPath, msg.action, [...msg.rows]);
     const bodyProblems = request.problems();
     const scriptProblems = request.scriptProblems();
     let scriptText = '';
     if (bodyProblems.length === 0 && scriptProblems.length === 0) {
-      scriptText = request.script(origin.value, projectId, taskRef);
+      scriptText = request.script(ref.project.origin.value, ref.project.projectId, taskSegment);
     }
 
     if (msg.type === 'preview') {
@@ -129,8 +125,7 @@ export function openOperatePanel(
       }
       void panel.webview.postMessage({ type: 'runResult', running: true, output: 'Running against platform…', error: null });
       try {
-        const api = platform.generation.boundTo(origin);
-        const response = await api.operate(projectId, taskRef, request.body());
+        const response = await generation.operate(ref, targetTask, request.body());
         void panel.webview.postMessage({
           type: 'runResult',
           running: false,

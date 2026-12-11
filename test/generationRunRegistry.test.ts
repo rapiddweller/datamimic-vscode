@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { GenerationApi } from '../src/core/generation/generationApi.js';
 import {
-  type GenerationApi,
   GenerationRunRegistry,
   type GenerationSnapshot,
   type RunRef,

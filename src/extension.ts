@@ -160,7 +160,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (!workspace || !auth || !node || node.kind !== 'task') {
         return;
       }
-      const run = platform.generationRuns.observe({
+      const run = platform.generationService.observe({
         project: workspace.project,
         taskId: node.task.taskId,
         auth,
@@ -170,11 +170,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
     vscode.commands.registerCommand('datamimic.stopTask', async (node?: TaskTreeNode) => {
       const workspace = platform.activeWorkspace;
-      if (!workspace || !node || node.kind !== 'task') {
+      const auth = platform.currentAuthContext();
+      if (!workspace || !auth || !node || node.kind !== 'task') {
         return;
       }
       try {
-        await platform.generation.boundTo(workspace.identity.origin).stop(node.task.taskId);
+        await platform.generationService.stop({
+          project: workspace.project,
+          taskId: node.task.taskId,
+          auth,
+        });
         void tasksProvider.refresh();
       } catch (error) {
         void vscode.window.showErrorMessage(

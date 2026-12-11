@@ -4,6 +4,14 @@
 
 import type { Writable } from 'node:stream';
 import {
+  expectArray,
+  expectFiniteNumber,
+  expectNonEmptyString,
+  expectOptionalNullableString,
+  expectRecord,
+  expectString,
+} from '../platform/jsonDecode.js';
+import {
   PlatformHeader,
   type PlatformHttp,
   type PlatformOrigin,
@@ -11,7 +19,7 @@ import {
   encodePath,
   encodeQueryValue,
 } from '../platformHttp.js';
-import type { OperateResponse } from './operateRequest.js';
+import type { OperateOutcome, OperateResponse, OperatedArtifact } from './operateRequest.js';
 
 export type TaskType = 'standard' | 'timed_5min' | 'timed_30min' | 'timed_1hour' | 'infinite';
 
@@ -143,40 +151,6 @@ export type PreviewContent =
       readonly text: string;
     };
 
-interface RawGenerateResponse {
-  returncode: number;
-  message?: string | null;
-  task_id: string;
-}
-
-interface RawTaskSearchResponse {
-  data: Array<{ task_id: string; status?: unknown }>;
-}
-
-interface RawTaskHistoryResponse {
-  data: Array<{
-    task_id: string;
-    status?: unknown;
-    name?: string | null;
-    date_queued?: string | null;
-    comment?: string | null;
-    comment_updated_by?: string | null;
-    comment_updated_at?: string | null;
-  }>;
-  meta: {
-    pagination: {
-      current_page: number;
-      total_pages: number;
-    };
-  };
-}
-
-interface RawTaskCommentResponse {
-  comment?: string | null;
-  comment_updated_by?: string | null;
-  comment_updated_at?: string | null;
-}
-
 type RawPreviewRecord =
   | {
       extension: 'csv';
@@ -197,18 +171,10 @@ type RawPreviewRecord =
       code: string;
     };
 
-interface RawPreviewResponse {
-  preview: RawPreviewRecord[];
-}
-
 interface RawArtifactMetadata {
   path?: string | null;
   url?: string | null;
   size?: string | null;
-}
-
-interface RawArtifactMetadataResponse {
-  artifacts: RawArtifactMetadata[];
 }
 
 function decodeObservation(value: unknown): TaskObservation {
@@ -313,6 +279,69 @@ function toArtifact(metadata: RawArtifactMetadata, projectId: string, taskId: st
   return { path: candidate, size: metadata.size ?? null };
 }
 
+function decodePreviewRecord(raw: unknown): RawPreviewRecord {
+  const obj = expectRecord(raw, 'preview record');
+  const extension = expectString(obj.extension, 'preview record extension');
+  const name = expectNonEmptyString(obj.name, 'preview record name');
+  if (extension === 'xml') {
+    return { extension: 'xml', name, code: expectString(obj.code, 'XML preview code') };
+  }
+  if (extension === 'json') {
+    const arr = expectArray(obj.code, 'JSON preview code').map((item) => expectRecord(item, 'JSON preview row'));
+    return { extension: 'json', name, code: arr };
+  }
+  if (extension === 'csv') {
+    const code = expectRecord(obj.code, 'CSV preview code');
+    const columns = expectArray(code.columns, 'CSV preview columns').map((c) => {
+      const col = expectRecord(c, 'CSV preview column');
+      return {
+        name: expectString(col.name, 'CSV column name'),
+        selector: expectString(col.selector, 'CSV column selector'),
+      };
+    });
+    const rowData = expectArray(code.rowData, 'CSV preview rowData').map((r) => expectRecord(r, 'CSV preview row'));
+    return { extension: 'csv', name, code: { columns, rowData } };
+  }
+  throw new Error(`Invalid preview record extension: ${extension}`);
+}
+
+function decodeOperateResponse(raw: unknown): OperateResponse {
+  const obj = expectRecord(raw, 'Operate response');
+  const taskId = expectNonEmptyString(obj.task_id, 'Operate response task_id');
+  const operateId = expectNonEmptyString(obj.operate_id, 'Operate response operate_id');
+  const rawArtifacts = expectArray(obj.artifacts, 'Operate response artifacts');
+  const artifacts: OperatedArtifact[] = rawArtifacts.map((item) => {
+    const rec = expectRecord(item, 'Operate artifact item');
+    const id = expectString(rec.id, 'Operate artifact id');
+    const content = expectString(rec.content, 'Operate artifact content');
+    const mediaType = expectString(rec.media_type, 'Operate artifact media_type');
+    let outcomes: OperateOutcome[] | undefined;
+    if (rec.outcomes !== undefined) {
+      const rawOutcomes = expectArray(rec.outcomes, 'Operate artifact outcomes');
+      outcomes = rawOutcomes.map((o) => {
+        const out = expectRecord(o, 'Operate outcome');
+        const operationIndex = expectFiniteNumber(out.operation_index, 'Operate outcome operation_index');
+        const command = expectString(out.command, 'Operate outcome command');
+        const status = expectString(out.status, 'Operate outcome status');
+        const outcomePath = expectOptionalNullableString(out.path, 'Operate outcome path');
+        return {
+          operation_index: operationIndex,
+          command,
+          status,
+          ...(outcomePath !== undefined ? { path: outcomePath } : {}),
+        };
+      });
+    }
+    return {
+      id,
+      content,
+      media_type: mediaType,
+      ...(outcomes !== undefined ? { outcomes } : {}),
+    };
+  });
+  return { task_id: taskId, operate_id: operateId, artifacts };
+}
+
 export class GenerationApi {
   constructor(private readonly http: PlatformHttp) {}
 
@@ -321,56 +350,76 @@ export class GenerationApi {
   }
 
   async dispatch(projectId: string, taskType: TaskType): Promise<DispatchResult> {
-    const response = await this.http.postJson<RawGenerateResponse>(`${this.base(projectId)}/generate`, {
+    const raw = await this.http.postJson<unknown>(`${this.base(projectId)}/generate`, {
       timeout: DISPATCH_WAIT_SECONDS,
       task_type: taskType,
     });
-    if (response.returncode !== 0 && response.returncode !== 1 && response.returncode !== 3) {
-      throw new Error(`The platform returned an unknown generation result ${response.returncode}.`);
+    const response = expectRecord(raw, 'generate response');
+    const returncode = expectFiniteNumber(response.returncode, 'generate returncode');
+    if (returncode !== 0 && returncode !== 1 && returncode !== 3) {
+      throw new Error(`The platform returned an unknown generation result ${returncode}.`);
     }
-    return { taskId: response.task_id, message: response.message ?? null };
+    const taskId = expectNonEmptyString(response.task_id, 'generate task_id');
+    const message = expectOptionalNullableString(response.message, 'generate message') ?? null;
+    return { taskId, message };
   }
 
   async observe(projectId: string, taskId: string): Promise<TaskObservation> {
-    const response = await this.http.postJson<RawTaskSearchResponse>(`${this.base(projectId)}/tasks/search`, {
+    const raw = await this.http.postJson<unknown>(`${this.base(projectId)}/tasks/search`, {
       filters: { task_id: taskId },
       pagination: { page: 1, per_page: 1 },
     });
-    const row = response.data.find((item) => item.task_id === taskId);
-    if (!row || row.status === null || row.status === undefined) {
-      return { kind: 'unavailable' };
+    const response = expectRecord(raw, 'task search response');
+    const data = expectArray(response.data, 'task search data');
+    for (const item of data) {
+      const row = expectRecord(item, 'task search row');
+      if (row.task_id === taskId) {
+        if (row.status === null || row.status === undefined) {
+          return { kind: 'unavailable' };
+        }
+        return decodeObservation(row.status);
+      }
     }
-    return decodeObservation(row.status);
+    return { kind: 'unavailable' };
   }
 
   async history(projectId: string, page: number): Promise<GenerationTaskPage> {
-    const response = await this.http.postJson<RawTaskHistoryResponse>(`${this.base(projectId)}/tasks/search`, {
+    const raw = await this.http.postJson<unknown>(`${this.base(projectId)}/tasks/search`, {
       filters: { routing_keys: [...GENERATION_ROUTING_KEYS] },
       pagination: { page, per_page: HISTORY_PAGE_SIZE },
       sorting: { sort_by: 'id', sort_order: 'desc' },
     });
-    const tasks: GenerationTask[] = response.data.map((row) => {
+    const response = expectRecord(raw, 'task history response');
+    const data = expectArray(response.data, 'task history data');
+    const meta = expectRecord(response.meta, 'task history meta');
+    const pagination = expectRecord(meta.pagination, 'task history pagination');
+    const currentPage = expectFiniteNumber(pagination.current_page, 'task history current_page');
+    const totalPages = expectFiniteNumber(pagination.total_pages, 'task history total_pages');
+
+    const tasks: GenerationTask[] = data.map((item) => {
+      const row = expectRecord(item, 'task history row');
+      const taskId = expectNonEmptyString(row.task_id, 'task history task_id');
       let status: TaskStatus | null = null;
       if (row.status !== null && row.status !== undefined) {
         const obs = decodeObservation(row.status);
         status = obs.kind === 'known' ? obs.status : 'UNKNOWN';
       }
       return {
-        taskId: row.task_id,
+        taskId,
         status,
-        name: row.name ?? null,
-        queuedAt: row.date_queued ?? null,
+        name: expectOptionalNullableString(row.name, 'task history name') ?? null,
+        queuedAt: expectOptionalNullableString(row.date_queued, 'task history date_queued') ?? null,
         comment: {
-          text: row.comment ?? null,
-          updatedBy: row.comment_updated_by ?? null,
-          updatedAt: row.comment_updated_at ?? null,
+          text: expectOptionalNullableString(row.comment, 'task history comment') ?? null,
+          updatedBy: expectOptionalNullableString(row.comment_updated_by, 'task history comment_updated_by') ?? null,
+          updatedAt: expectOptionalNullableString(row.comment_updated_at, 'task history comment_updated_at') ?? null,
         },
       };
     });
     return {
       tasks,
-      page: response.meta.pagination.current_page,
-      totalPages: response.meta.pagination.total_pages,
+      page: currentPage,
+      totalPages,
     };
   }
 
@@ -380,11 +429,17 @@ export class GenerationApi {
       `${this.base(projectId)}/tasks/${encodeQueryValue(taskId)}/comment`,
       { kind: 'json', text: JSON.stringify({ comment: comment.trim() }) },
     );
-    const parsed = JSON.parse(response.body) as RawTaskCommentResponse;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(response.body);
+    } catch {
+      throw new Error('Invalid task comment response: expected JSON.');
+    }
+    const parsed = expectRecord(raw, 'task comment response');
     return {
-      text: parsed.comment ?? null,
-      updatedBy: parsed.comment_updated_by ?? null,
-      updatedAt: parsed.comment_updated_at ?? null,
+      text: expectOptionalNullableString(parsed.comment, 'task comment') ?? null,
+      updatedBy: expectOptionalNullableString(parsed.comment_updated_by, 'task comment_updated_by') ?? null,
+      updatedAt: expectOptionalNullableString(parsed.comment_updated_at, 'task comment_updated_at') ?? null,
     };
   }
 
@@ -404,24 +459,37 @@ export class GenerationApi {
   }
 
   async previews(projectId: string, taskId: string): Promise<PreviewContent[]> {
-    const response = await this.http.getJson<RawPreviewResponse>(
+    const raw = await this.http.getJson<unknown>(
       `${this.base(projectId)}/task/${encodeQueryValue(taskId)}/preview`,
     );
-    return response.preview.map(previewRecordToContent);
+    const response = expectRecord(raw, 'task preview response');
+    const records = expectArray(response.preview, 'task preview list');
+    return records.map((item) => previewRecordToContent(decodePreviewRecord(item)));
   }
 
   async artifacts(projectId: string, taskId: string): Promise<TaskArtifact[]> {
-    const response = await this.http.getJson<RawArtifactMetadataResponse>(
+    const raw = await this.http.getJson<unknown>(
       `${this.base(projectId)}/tasks/${encodeQueryValue(taskId)}/artifacts/metadata`,
     );
-    return response.artifacts.map((item) => toArtifact(item, projectId, taskId));
+    const response = expectRecord(raw, 'artifact metadata response');
+    const items = expectArray(response.artifacts, 'artifact metadata list');
+    return items.map((item) => {
+      const rec = expectRecord(item, 'artifact metadata item');
+      const metadata: RawArtifactMetadata = {
+        path: expectOptionalNullableString(rec.path, 'artifact path'),
+        url: expectOptionalNullableString(rec.url, 'artifact url'),
+        size: expectOptionalNullableString(rec.size, 'artifact size'),
+      };
+      return toArtifact(metadata, projectId, taskId);
+    });
   }
 
   async operate(projectId: string, taskId: string, body: string): Promise<OperateResponse> {
-    return this.http.postJson<OperateResponse>(
+    const raw = await this.http.postJson<unknown>(
       `${this.base(projectId)}/tasks/${encodeQueryValue(taskId)}/artifacts/operate`,
       body,
     );
+    return decodeOperateResponse(raw);
   }
 
   async downloadArtifact(
