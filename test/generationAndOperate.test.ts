@@ -10,7 +10,15 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { artifactSaveTarget, artifactTarget } from '../src/core/generation/artifactTarget.js';
 import { GenerationApi, isValidArtifactPath } from '../src/core/generation/generationApi.js';
 import { GenerationRun } from '../src/core/generation/generationRun.js';
-import { GenerationRunRegistry, startGeneration } from '../src/core/generation/index.js';
+import {
+  GenerationRunRegistry,
+  GenerationService,
+  type RunRef,
+  decodeGenerationPanelMessage,
+  decodeOperatePanelMessage,
+  startGeneration,
+} from '../src/core/generation/index.js';
+import { createProjectRef } from '../src/core/platform/index.js';
 import {
   OPERATE_FORMATS,
   OperateRequest,
@@ -367,6 +375,84 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
     } finally {
       runs.dispose();
       await workspace.beginShutdown(true);
+    }
+  });
+
+  it('binds GenerationService actions to original RunRef/session, rejects stale sessions, and validates webview messages', async () => {
+    platform.addProject('p-a', 'Project A');
+    platform.addProject('p-b', 'Project B');
+    const sessions = new SessionService({ load: () => undefined, save: () => {} });
+    await sessions.initialize();
+    await sessions.login(platform.origin, platform.validEmail, platform.validPassword);
+    const http = new PlatformHttp(sessions, 'svc-client');
+    const service = new GenerationService({
+      http,
+      currentAuthContext: () => sessions.currentContext(),
+    });
+
+    try {
+      const auth1 = sessions.currentContext()!;
+      const api = new GenerationApi(http);
+      const dispatch = await api.dispatch('p-a', 'standard');
+      const refA: RunRef = {
+        project: createProjectRef(platform.origin, 'p-a'),
+        taskId: dispatch.taskId,
+        auth: auth1,
+      };
+
+      // Comment & Operate succeed while bound to original valid session
+      const updated = await service.updateComment(refA, 'Bound to Project A');
+      expect(updated.text).toBe('Bound to Project A');
+      const opReq = new OperateRequest('xml/order.xml', 'warn', [
+        { id: 'case_1', operations: ["set(/order/status, 'OK')"] },
+      ]);
+      const opRes = await service.operate(refA, 'task', opReq.body());
+      expect(opRes.task_id).toBe(dispatch.taskId);
+
+      // Comment length validation rejects > 500 characters without mutating
+      await expect(service.updateComment(refA, 'x'.repeat(501))).rejects.toThrow(/at most 500/);
+
+      // Re-login creates a new session epoch -> stale RunRef actions are rejected, never retargeted
+      await sessions.logout();
+      await sessions.login(platform.origin, platform.validEmail, platform.validPassword);
+      expect(sessions.currentContext()!.epoch).not.toBe(auth1.epoch);
+
+      await expect(service.updateComment(refA, 'Stale write')).rejects.toThrow(/previous session/);
+      await expect(service.artifacts(refA)).rejects.toThrow(/previous session/);
+      await expect(service.operate(refA, 'task', opReq.body())).rejects.toThrow(/previous session/);
+      await expect(service.stop(refA)).rejects.toThrow(/previous session/);
+
+      // Original comment was not mutated by stale call
+      const freshHistory = await service.history(createProjectRef(platform.origin, 'p-a'), sessions.currentContext()!, 1);
+      expect(freshHistory.tasks[0].comment.text).toBe('Bound to Project A');
+
+      // Malformed webview messages decode to null without throwing or mutating
+      expect(decodeGenerationPanelMessage(null)).toBeNull();
+      expect(decodeGenerationPanelMessage({ type: 'unknown' })).toBeNull();
+      expect(decodeGenerationPanelMessage({ type: 'saveComment', text: 42 })).toBeNull();
+      expect(decodeGenerationPanelMessage({ type: 'saveArtifact', artifactPath: '../escape.xml', openAfter: true })).toBeNull();
+      expect(decodeGenerationPanelMessage({ type: 'operate', artifactPath: 'a\\b.xml' })).toBeNull();
+      expect(decodeGenerationPanelMessage({ type: 'saveComment', text: 'hi' })).toEqual({ type: 'saveComment', text: 'hi' });
+
+      expect(decodeOperatePanelMessage(null)).toBeNull();
+      expect(decodeOperatePanelMessage({ type: 'runNow', taskRef: 'latest', action: 'bogus', rows: [] })).toBeNull();
+      expect(decodeOperatePanelMessage({ type: 'runNow', taskRef: 'latest', action: 'warn', rows: [{ id: 1, operations: [] }] })).toBeNull();
+      expect(decodeOperatePanelMessage({ type: 'buildCommand', rowIndex: -1, opName: 'set', opPath: '/a', opValue: '1' })).toBeNull();
+      expect(
+        decodeOperatePanelMessage({
+          type: 'runNow',
+          taskRef: 'latest',
+          action: 'error',
+          rows: [{ id: 'case_1', operations: ['delete(/a)'] }],
+        }),
+      ).toEqual({
+        type: 'runNow',
+        taskRef: 'latest',
+        action: 'error',
+        rows: [{ id: 'case_1', operations: ['delete(/a)'] }],
+      });
+    } finally {
+      service.dispose();
     }
   });
 });

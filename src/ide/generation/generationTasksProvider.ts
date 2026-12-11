@@ -11,7 +11,6 @@ import {
   describeSyncIssues,
   isSucceededStatus,
   isTerminalStatus,
-  startGeneration,
 } from '../../core/generation/index.js';
 import type { EditorSavePort, SyncIssue } from '../../core/workspace/index.js';
 import type { DatamimicPlatformService } from '../platformService.js';
@@ -86,7 +85,8 @@ export class GenerationTasksProvider implements vscode.TreeDataProvider<TaskTree
 
   async refresh(): Promise<void> {
     const workspace = this.platform.activeWorkspace;
-    if (!workspace) {
+    const auth = this.platform.currentAuthContext();
+    if (!workspace || !auth) {
       this.tasks = [];
       this.errorMessage = null;
       this.changeEmitter.fire(undefined);
@@ -96,8 +96,7 @@ export class GenerationTasksProvider implements vscode.TreeDataProvider<TaskTree
     this.errorMessage = null;
     this.changeEmitter.fire(undefined);
     try {
-      const api = this.platform.generation.boundTo(workspace.identity.origin);
-      const result = await api.history(workspace.identity.projectId, this.page);
+      const result = await this.platform.generationService.history(workspace.project, auth, this.page);
       this.tasks = [...result.tasks];
       this.page = result.page;
       this.totalPages = Math.max(1, result.totalPages);
@@ -402,13 +401,10 @@ async function prepareAndDispatchGeneration(
       cancellable: false,
     },
     async (progress) =>
-      startGeneration({
+      platform.generationService.start({
         workspace: workspace.workspace,
         auth,
         taskType,
-        api: platform.generation,
-        runs: platform.generationRuns,
-        currentAuthContext: () => platform.currentAuthContext(),
         editorSaver: vscodeEditorSavePort,
         flushTimeoutMs: 15_000,
         confirmOverride: confirmUnsyncedOverride,
