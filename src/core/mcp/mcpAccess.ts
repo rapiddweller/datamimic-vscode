@@ -150,8 +150,8 @@ export class ProjectTokensApi {
     const response = await this.http.getJson<TokenAccessResponse>(
       `/api/v2/projects/${encodeQueryValue(projectId)}/access`,
     );
-    const roles = response.assignable_token_roles;
-    if (!roles.every((role) => ALLOWED_ROLES.has(role))) {
+    const roles = response?.assignable_token_roles;
+    if (!Array.isArray(roles) || !roles.every((role) => ALLOWED_ROLES.has(role))) {
       throw new Error('The platform returned an unknown token role.');
     }
     return roles;
@@ -159,8 +159,14 @@ export class ProjectTokensApi {
 
   async list(projectId: string): Promise<Map<string, Date>> {
     const list = await this.http.getJson<TokenMetadata[]>(this.base(projectId));
+    if (!Array.isArray(list)) {
+      throw new Error('The platform returned an invalid token list.');
+    }
     const map = new Map<string, Date>();
     for (const item of list) {
+      if (!item || typeof item.name !== 'string' || typeof item.expiration_date !== 'string') {
+        throw new Error('The platform returned an invalid token entry.');
+      }
       map.set(item.name, parsePlatformInstant(item.expiration_date));
     }
     return map;
@@ -172,8 +178,14 @@ export class ProjectTokensApi {
       role,
       expiration_date: expiresAt.toISOString(),
     });
-    if (!created.token || !created.token.trim()) {
-      throw new Error('The platform returned an empty token secret.');
+    if (
+      !created ||
+      typeof created.name !== 'string' ||
+      typeof created.expiration_date !== 'string' ||
+      typeof created.token !== 'string' ||
+      !created.token.trim()
+    ) {
+      throw new Error('The platform returned an invalid token.');
     }
     return {
       name: created.name,

@@ -194,4 +194,18 @@ describe('Architecture dependency rules', () => {
       );
     }
   });
+
+  it('consumers outside src/core/mcp use only the mcp index and never touch tokens or the Cursor writer', () => {
+    const mcpCoreDir = path.join(ROOT, 'src', 'core', 'mcp');
+    for (const file of walkTsFiles(path.join(ROOT, 'src'))) {
+      if (file.startsWith(mcpCoreDir)) {
+        continue;
+      }
+      const rel = path.relative(ROOT, file);
+      const text = fs.readFileSync(file, 'utf8');
+      expect(text, `${rel} must import MCP APIs via core/mcp/index.js`).not.toMatch(
+        /from\s+['"][^'"]*core\/mcp\/(?!index\.js['"])[^'"]+['"]/,
+      );
+    }
+  });
 });
