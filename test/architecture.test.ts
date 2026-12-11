@@ -164,4 +164,20 @@ describe('Architecture dependency rules', () => {
       expect(text, `${rel} must not import editingController`).not.toMatch(/editingController/);
     }
   });
+
+  it('production consumers outside src/core/generation use only the generation index and never access raw GenerationApi', () => {
+    const genCoreDir = path.join(ROOT, 'src', 'core', 'generation');
+    const allSrcFiles = walkTsFiles(path.join(ROOT, 'src'));
+    for (const file of allSrcFiles) {
+      if (file.startsWith(genCoreDir)) {
+        continue;
+      }
+      const rel = path.relative(ROOT, file);
+      const text = fs.readFileSync(file, 'utf8');
+      expect(text, `${rel} must import Generation APIs via core/generation/index.js`).not.toMatch(
+        /from\s+['"][^'"]*core\/generation\/(?!index\.js['"])[^'"]+['"]/,
+      );
+      expect(text, `${rel} must not access raw GenerationApi`).not.toMatch(/\bGenerationApi\b/);
+    }
+  });
 });
