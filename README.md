@@ -6,6 +6,12 @@ Work on DATAMIMIC Platform projects in VS Code: synced project folders, edit loc
 >
 > Requires Visual Studio Code `1.101.0` or later.
 
+## Supported Workspaces
+
+- **Local trusted folders only**: `virtualWorkspaces` and `untrustedWorkspaces` are disabled (`supported: false` in `package.json`). Project sync, edit locks, hosted LSP, generation runs, and MCP registration run only on local `file://` folders in a trusted VS Code window.
+- **Single active project folder**: When multiple workspace folders are open, the extension connects only the first local folder with a valid `.datamimic/workspace.json` identity.
+- **Unverified environments**: Multi-root multi-project workspaces, VS Code Remote, browser / VS Code for the Web, and Cursor runtime compatibility are not verified by automated host tests.
+
 ## Features
 
 **Platform projects** (**DATAMIMIC** Activity Bar container)
