@@ -7,11 +7,17 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { CreationService } from '../core/creation/index.js';
-import { GenerationService, type ObservedGenerationRun } from '../core/generation/index.js';
-import { LspApi, LspService, type LspTarget } from '../core/lsp/index.js';
+import {
+  GenerationService,
+  type ObservedGenerationRun,
+  type StartGenerationResult,
+  type TaskType,
+} from '../core/generation/index.js';
+import { LspApi, LspService, type LspState, type LspTarget } from '../core/lsp/index.js';
 import { type McpCredentialStore, type McpTarget, createMcpService } from '../core/mcp/index.js';
 import {
   PlatformHttp,
+  PlatformOrigin,
   type PlatformProject,
   SessionService,
 } from '../core/platform/index.js';
@@ -23,6 +29,7 @@ import {
   UploadTaskApi,
   WorkspaceApi,
   WorkspaceManager,
+  type WorkspaceState,
   type WorkspaceUpdate,
 } from '../core/workspace/index.js';
 import { signInInteractive, signOutInteractive } from './authUi.js';
@@ -44,9 +51,21 @@ import { DatamimicMcpProvider } from './mcpProvider.js';
 import { PlatformSessionAdapter } from './platformSessionAdapter.js';
 import { type ProjectTreeNode, ProjectsTreeProvider } from './projectsTreeProvider.js';
 
+export interface ExtensionTestSeam {
+  signIn(originUrl: string, email: string, password: string): Promise<void>;
+  signOut(): Promise<boolean>;
+  reconcile(): Promise<void>;
+  getWorkspaceState(): WorkspaceState;
+  getAuthKind(): string;
+  getLspState(): LspState;
+  hasMcpDefinition(): boolean;
+  startGeneration(taskType?: TaskType, failSave?: boolean): Promise<StartGenerationResult>;
+}
+
 export interface ExtensionComposition {
   initialize(): Promise<void>;
   shutdown(): Promise<void>;
+  readonly testSeam?: ExtensionTestSeam;
 }
 
 function productCode(): string {
@@ -578,6 +597,41 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
     }),
   );
 
+  const testSeam: ExtensionTestSeam | undefined =
+    context.extensionMode === vscode.ExtensionMode.Test
+      ? {
+          signIn: async (originUrl, email, password) => {
+            await platformSession.signIn(PlatformOrigin.parse(originUrl), email, password);
+          },
+          signOut: () => platformSession.signOut(),
+          reconcile: () => reconcileActiveWorkspace(),
+          getWorkspaceState: () => workspaceManager.state,
+          getAuthKind: () => platformSession.authState.kind,
+          getLspState: () => lsp.getState(),
+          hasMcpDefinition: () => mcp.provideMcpServerDefinitions().length > 0,
+          startGeneration: async (taskType = 'standard', failSave = false) => {
+            const active = workspaceManager.active;
+            const auth = sessions.currentContext();
+            if (!active || !auth) {
+              throw new Error('No active workspace or session.');
+            }
+            return generationService.start({
+              workspace: active.workspace,
+              auth,
+              taskType,
+              editorSaver: failSave
+                ? {
+                    saveDirtyDocuments: async () => ({
+                      savedPaths: [],
+                      failed: [{ path: 'datamimic.xml', reason: 'Simulated host save failure' }],
+                    }),
+                  }
+                : undefined,
+            });
+          },
+        }
+      : undefined;
+
   return {
     initialize: async () => {
       detectWorkspaceFolder();
@@ -586,5 +640,6 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
       await mcp.onContextChanged();
     },
     shutdown,
+    testSeam,
   };
 }
