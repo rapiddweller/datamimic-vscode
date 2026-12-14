@@ -1,0 +1,16 @@
+.vscode/**
+.vscode-test/**
+.github/**
+.gitignore
+src/**
+test/**
+docs/**
+scripts/**
+node_modules/**
+media/icon.svg
+tsconfig.json
+vitest.config.ts
+esbuild.mjs
+AGENTS.md
+**/*.map
+*.vsix
