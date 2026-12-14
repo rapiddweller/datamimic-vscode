@@ -75,21 +75,33 @@ async function main() {
       throw new Error(`Installing VSIX failed with exit code ${install.status}`);
     }
 
-    await runTests({
-      vscodeExecutablePath,
-      extensionDevelopmentPath: dummyDevDir,
-      extensionTestsPath,
-      launchArgs: [
-        workspaceDir,
-        '--user-data-dir',
-        userDataDir,
-        '--extensions-dir',
-        extensionsDir,
-        '--disable-workspace-trust',
-        '--no-sandbox',
-        '--disable-gpu',
-      ],
-    });
+    let timeoutHandle;
+    try {
+      await Promise.race([
+        runTests({
+          vscodeExecutablePath,
+          extensionDevelopmentPath: dummyDevDir,
+          extensionTestsPath,
+          launchArgs: [
+            workspaceDir,
+            '--user-data-dir',
+            userDataDir,
+            '--extensions-dir',
+            extensionsDir,
+            '--disable-workspace-trust',
+            '--no-sandbox',
+            '--disable-gpu',
+            '--disable-dev-shm-usage',
+          ],
+        }),
+        new Promise((_, reject) => {
+          timeoutHandle = setTimeout(() => reject(new Error('Installed VSIX smoke test timed out after 90s')), 90_000);
+          timeoutHandle.unref?.();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeoutHandle);
+    }
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }

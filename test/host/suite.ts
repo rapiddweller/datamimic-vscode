@@ -74,25 +74,37 @@ async function testFullLifecycleAgainstFakePlatform(
   }
 
   // Native VS Code Task execution via TaskProvider
+  console.log('[host-test] executing native VS Code task');
   const tasks = await vscode.tasks.fetchTasks({ type: 'datamimic' });
   const standardTask = tasks.find((t) => t.definition.taskType === 'standard') ?? tasks[0];
   assert.ok(standardTask, 'Expected standard datamimic task');
-  const taskExitCode = await new Promise<number | undefined>((resolve) => {
+  const taskExitCode = await new Promise<number | undefined>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      sub.dispose();
+      reject(new Error('Native VS Code task did not complete within 15s'));
+    }, 15_000);
     const sub = vscode.tasks.onDidEndTaskProcess((e) => {
       if (e.execution.task.definition.type === 'datamimic') {
+        clearTimeout(timer);
         sub.dispose();
         resolve(e.exitCode);
       }
     });
-    void vscode.tasks.executeTask(standardTask).then(() => {
-      setTimeout(() => {
+    void vscode.tasks.executeTask(standardTask).then(
+      async () => {
+        await waitFor(() => platform.tasks.size >= 2, 10_000);
         for (const task of platform.tasks.values()) {
           task.status = 'SUCCESS';
           task.log += 'Task done\n';
           task.logCompleted = true;
         }
-      }, 250);
-    });
+      },
+      (err) => {
+        clearTimeout(timer);
+        sub.dispose();
+        reject(err);
+      },
+    );
   });
   assert.equal(taskExitCode, 0);
 
@@ -115,14 +127,18 @@ export async function run(): Promise<void> {
   platform.putFile('host-proj-1', 'datamimic.xml', '<setup/>');
 
   try {
+    console.log('[host-test] activating extension');
     const ext = vscode.extensions.getExtension<ExtensionTestSeam | undefined>(EXTENSION_ID);
     assert.ok(ext, `Extension ${EXTENSION_ID} not found`);
     const seam = await ext.activate();
     assert.ok(ext.isActive, 'Extension should be active');
     assert.ok(seam, 'Expected ExtensionTestSeam in ExtensionMode.Test');
 
+    console.log('[host-test] verifying commands and capabilities');
     await testActivationCommandsAndCapabilities(ext);
+    console.log('[host-test] verifying full lifecycle against FakePlatform');
     await testFullLifecycleAgainstFakePlatform(seam, workspaceFolder, platform.origin.value, platform);
+    console.log('[host-test] all assertions passed');
   } finally {
     await platform.stop();
   }

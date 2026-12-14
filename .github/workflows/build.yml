@@ -61,7 +61,7 @@ jobs:
         run: node esbuild.mjs --production
 
       - name: Run VS Code Extension Host tests (1.101.0)
-        run: xvfb-run -a npm run test:host
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" npm run test:host
 
       - name: Package VSIX
         run: |
@@ -71,7 +71,7 @@ jobs:
       - name: Run installed VSIX smoke test (1.101.0)
         env:
           VSIX_PATH: dist-vsix/datamimic-vscode-${{ steps.version.outputs.version }}.vsix
-        run: xvfb-run -a npm run test:vsix
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" npm run test:vsix
 
       - uses: actions/upload-artifact@v4
         with:

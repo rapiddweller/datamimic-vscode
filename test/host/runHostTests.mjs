@@ -39,22 +39,34 @@ async function main() {
 
     delete process.env.ELECTRON_RUN_AS_NODE;
     const vscodeExecutablePath = await downloadAndUnzipVSCode(VSCODE_VERSION);
-    await runTests({
-      vscodeExecutablePath,
-      extensionDevelopmentPath: ROOT,
-      extensionTestsPath,
-      launchArgs: [
-        workspaceDir,
-        '--user-data-dir',
-        userDataDir,
-        '--extensions-dir',
-        extensionsDir,
-        '--disable-extensions',
-        '--disable-workspace-trust',
-        '--no-sandbox',
-        '--disable-gpu',
-      ],
-    });
+    let timeoutHandle;
+    try {
+      await Promise.race([
+        runTests({
+          vscodeExecutablePath,
+          extensionDevelopmentPath: ROOT,
+          extensionTestsPath,
+          launchArgs: [
+            workspaceDir,
+            '--user-data-dir',
+            userDataDir,
+            '--extensions-dir',
+            extensionsDir,
+            '--disable-extensions',
+            '--disable-workspace-trust',
+            '--no-sandbox',
+            '--disable-gpu',
+            '--disable-dev-shm-usage',
+          ],
+        }),
+        new Promise((_, reject) => {
+          timeoutHandle = setTimeout(() => reject(new Error('VS Code Extension Host tests timed out after 90s')), 90_000);
+          timeoutHandle.unref?.();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeoutHandle);
+    }
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
