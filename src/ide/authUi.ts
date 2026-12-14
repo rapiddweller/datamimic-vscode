@@ -3,19 +3,27 @@
 // SPDX-License-Identifier: MIT
 
 import * as vscode from 'vscode';
-import { PlatformOrigin } from '../core/platformHttp.js';
-import type { DatamimicPlatformService } from './platformService.js';
+import { PlatformOrigin, type PlatformUser } from '../core/platform/index.js';
+import type { AuthState } from './platformSessionAdapter.js';
+
+export interface AuthUiHost {
+  readonly authState: AuthState;
+  detectedOrigin(): PlatformOrigin | null;
+  signIn(origin: PlatformOrigin, email: string, password: string): Promise<PlatformUser>;
+  signOut(): Promise<boolean>;
+  log(message: string): void;
+}
 
 const LAST_ORIGIN_KEY = 'datamimic.lastOrigin';
 const LAST_EMAIL_KEY = 'datamimic.lastEmail';
 
 /** Guides the user through signing in to a DATAMIMIC Enterprise Platform using session credentials. */
 export async function signInInteractive(
-  platform: DatamimicPlatformService,
+  host: AuthUiHost,
   context: vscode.ExtensionContext,
 ): Promise<boolean> {
   let originRaw =
-    platform.detectedProject?.identity.origin.value ??
+    host.detectedOrigin()?.value ??
     context.globalState.get<string>(LAST_ORIGIN_KEY) ??
     'https://';
   let email = context.globalState.get<string>(LAST_EMAIL_KEY) ?? '';
@@ -74,13 +82,13 @@ export async function signInInteractive(
           title: `Signing in to ${origin.value}…`,
           cancellable: false,
         },
-        () => platform.signIn(origin, email, password),
+        () => host.signIn(origin, email, password),
       );
       void vscode.window.showInformationMessage(`Signed in to DATAMIMIC as ${user.email} (${origin.value}).`);
       return true;
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      platform.log(`Sign-in failed for ${email} on ${origin.value}: ${detail}`);
+      host.log(`Sign-in failed for ${email} on ${origin.value}: ${detail}`);
       const retry = await vscode.window.showErrorMessage(`DATAMIMIC sign-in failed: ${detail}`, 'Try Again');
       if (retry !== 'Try Again') {
         return false;
@@ -89,8 +97,8 @@ export async function signInInteractive(
   }
 }
 
-export async function signOutInteractive(platform: DatamimicPlatformService): Promise<void> {
-  if (platform.authState.kind !== 'signedIn') {
+export async function signOutInteractive(host: AuthUiHost): Promise<void> {
+  if (host.authState.kind !== 'signedIn') {
     void vscode.window.showInformationMessage('You are not signed in to DATAMIMIC.');
     return;
   }
@@ -100,7 +108,7 @@ export async function signOutInteractive(platform: DatamimicPlatformService): Pr
       title: 'Signing out of DATAMIMIC…',
       cancellable: false,
     },
-    () => platform.signOut(),
+    () => host.signOut(),
   );
   if (revoked) {
     void vscode.window.showInformationMessage('Signed out of DATAMIMIC.');

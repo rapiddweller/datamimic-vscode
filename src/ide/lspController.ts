@@ -9,11 +9,19 @@ import {
   type ServerOptions,
   type StreamInfo,
 } from 'vscode-languageclient/node.js';
-import type { LspClientHost, LspClientSession, LspService, LspState, LspStatus } from '../core/lsp/index.js';
+import type { LspClientHost, LspClientSession, LspService, LspState, LspStatus, LspTarget } from '../core/lsp/index.js';
 import type { FolderIdentity } from '../core/workspace/index.js';
-import type { DatamimicPlatformService } from './platformService.js';
 
 export type { LspState, LspStatus };
+
+export interface LspControllerHost {
+  readonly onAuthChanged: vscode.Event<unknown>;
+  readonly onWorkspaceChanged: vscode.Event<unknown>;
+  isSignedIn(): boolean;
+  createService(host: LspClientHost, onTurnedOff: (identity: FolderIdentity) => void): LspService;
+  lspTarget(): LspTarget | null;
+  log(message: string): void;
+}
 
 /**
  * VS Code adapter for the hosted language server. It owns the status bar, menu, prompts, and the
@@ -26,11 +34,11 @@ export class HostedLanguageServerController implements vscode.Disposable, LspCli
   private client: LanguageClient | null = null;
   private readonly disposables: vscode.Disposable[] = [];
 
-  constructor(private readonly platform: DatamimicPlatformService) {
+  constructor(private readonly platform: LspControllerHost) {
     this.lspOutput = vscode.window.createOutputChannel('DATAMIMIC Language Server');
     this.statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90);
     this.statusBar.command = 'datamimic.lspMenu';
-    this.service = platform.createLspService(this, (identity) => {
+    this.service = platform.createService(this, (identity) => {
       void this.notifyTurnedOff(identity);
     });
     const unsubscribe = this.service.subscribe(() => this.renderStatusBar());
@@ -94,7 +102,7 @@ export class HostedLanguageServerController implements vscode.Disposable, LspCli
       void vscode.window.showInformationMessage('Open a synced DATAMIMIC project folder to use the language server.');
       return;
     }
-    if (this.platform.authState.kind !== 'signedIn') {
+    if (!this.platform.isSignedIn()) {
       const choice = await vscode.window.showQuickPick(
         [{ label: '$(sign-in) Sign In to DATAMIMIC Platform', id: 'signIn' }],
         { title: 'DATAMIMIC Language Server' },
