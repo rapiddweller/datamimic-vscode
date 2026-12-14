@@ -35,13 +35,18 @@
   "engines": {
     "vscode": "^1.101.0"
   },
+  "capabilities": {
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "DATAMIMIC project sync requires a local trusted filesystem folder."
+    },
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "DATAMIMIC sync, hosted LSP, generation, and MCP operations require a trusted workspace."
+    }
+  },
   "activationEvents": [
-    "workspaceContains:.datamimic/workspace.json",
-    "onView:datamimic.projects",
-    "onView:datamimic.generationTasks",
-    "onCommand:datamimic.signIn",
-    "onCommand:datamimic.openProject",
-    "onCommand:datamimic.generateData"
+    "workspaceContains:.datamimic/workspace.json"
   ],
   "main": "./dist/extension.js",
   "contributes": {

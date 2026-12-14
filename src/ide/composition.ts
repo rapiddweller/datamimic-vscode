@@ -66,6 +66,9 @@ function projectsBaseDirectory(): string {
 }
 
 function openFolderRoots(): string[] {
+  if (!vscode.workspace.isTrusted && (vscode.workspace.workspaceFolders?.length ?? 0) > 0) {
+    return [];
+  }
   return (vscode.workspace.workspaceFolders ?? [])
     .filter((wf) => wf.uri.scheme === 'file')
     .map((wf) => wf.uri.fsPath);
@@ -400,6 +403,9 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
       },
     },
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      void reconcileActiveWorkspace();
+    }),
+    vscode.workspace.onDidGrantWorkspaceTrust(() => {
       void reconcileActiveWorkspace();
     }),
     vscode.window.registerTreeDataProvider('datamimic.projects', projectsProvider),

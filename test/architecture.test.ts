@@ -648,6 +648,11 @@ describe('Architecture dependency rules (TypeScript compiler API)', () => {
       publisher: string;
       name: string;
       icon: string;
+      activationEvents: string[];
+      capabilities: {
+        virtualWorkspaces: { supported: boolean };
+        untrustedWorkspaces: { supported: boolean };
+      };
       contributes: {
         commands: Array<{ command: string }>;
         mcpServerDefinitionProviders: Array<{ id: string }>;
@@ -656,6 +661,14 @@ describe('Architecture dependency rules (TypeScript compiler API)', () => {
     expect(pkg.publisher).toBe('rapiddweller');
     expect(pkg.name).toBe('datamimic-vscode');
     expect(fs.existsSync(path.join(ROOT, pkg.icon))).toBe(true);
+    expect(pkg.capabilities.virtualWorkspaces.supported).toBe(false);
+    expect(pkg.capabilities.untrustedWorkspaces.supported).toBe(false);
+    expect(pkg.activationEvents).toEqual(['workspaceContains:.datamimic/workspace.json']);
+
+    const readmeSrc = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+    expect(readmeSrc).toContain('virtualWorkspaces');
+    expect(readmeSrc).toContain('untrustedWorkspaces');
+    expect(readmeSrc).toContain('first local folder');
 
     const compositionSrc = fs.readFileSync(path.join(SRC_ROOT, 'ide', 'composition.ts'), 'utf8');
     for (const cmd of pkg.contributes.commands) {
