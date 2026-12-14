@@ -56,6 +56,10 @@ export class HostedLanguageServerController implements vscode.Disposable, LspCli
     this.renderStatusBar();
   }
 
+  getState(): LspState {
+    return this.service.getState();
+  }
+
   async onContextChanged(): Promise<void> {
     const target = this.platform.lspTarget();
     if (!target) {

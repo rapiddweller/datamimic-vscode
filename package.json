@@ -349,6 +349,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:host": "node test/host/runHostTests.mjs",
+    "test:vsix": "node test/host/runVsixSmokeTest.mjs",
     "package": "vsce package --no-dependencies",
     "check": "npm run typecheck && npm run test && npm run build"
   },
@@ -360,6 +362,7 @@
     "@types/node": "^22.10.0",
     "@types/vscode": "^1.101.0",
     "@types/ws": "^8.5.14",
+    "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^3.4.0",
     "esbuild": "^0.25.0",
     "typescript": "^5.8.2",
