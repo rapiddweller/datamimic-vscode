@@ -60,10 +60,18 @@ jobs:
       - name: Build production bundle
         run: node esbuild.mjs --production
 
+      - name: Run VS Code Extension Host tests (1.101.0)
+        run: xvfb-run -a npm run test:host
+
       - name: Package VSIX
         run: |
           mkdir -p dist-vsix
           npx vsce package --no-dependencies -o "dist-vsix/datamimic-vscode-${{ steps.version.outputs.version }}.vsix"
+
+      - name: Run installed VSIX smoke test (1.101.0)
+        env:
+          VSIX_PATH: dist-vsix/datamimic-vscode-${{ steps.version.outputs.version }}.vsix
+        run: xvfb-run -a npm run test:vsix
 
       - uses: actions/upload-artifact@v4
         with:
