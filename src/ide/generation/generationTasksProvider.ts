@@ -4,6 +4,7 @@
 
 import * as vscode from 'vscode';
 import {
+  type GenerationService,
   type GenerationTask,
   type ObservedGenerationRun,
   TASK_TYPES,
@@ -12,8 +13,16 @@ import {
   isSucceededStatus,
   isTerminalStatus,
 } from '../../core/generation/index.js';
-import type { EditorSavePort, SyncIssue } from '../../core/workspace/index.js';
-import type { DatamimicPlatformService } from '../platformService.js';
+import type { AuthSessionContext } from '../../core/platform/index.js';
+import type { ConnectedWorkspace, EditorSavePort, SyncIssue } from '../../core/workspace/index.js';
+
+export interface GenerationUiHost {
+  readonly generationService: GenerationService;
+  readonly onWorkspaceChanged: vscode.Event<ConnectedWorkspace | null>;
+  readonly activeWorkspace: ConnectedWorkspace | null;
+  currentAuthContext(): AuthSessionContext | null;
+  log(message: string): void;
+}
 
 const vscodeEditorSavePort: EditorSavePort = {
   async saveDirtyDocuments(paths) {
@@ -62,7 +71,7 @@ export class GenerationTasksProvider implements vscode.TreeDataProvider<TaskTree
   private errorMessage: string | null = null;
   private readonly disposables: vscode.Disposable[] = [];
 
-  constructor(private readonly platform: DatamimicPlatformService) {
+  constructor(private readonly platform: GenerationUiHost) {
     this.disposables.push(
       this.changeEmitter,
       platform.onWorkspaceChanged(() => {
@@ -220,7 +229,7 @@ export class DatamimicTaskProvider implements vscode.TaskProvider {
   static readonly type = 'datamimic';
 
   constructor(
-    private readonly platform: DatamimicPlatformService,
+    private readonly platform: GenerationUiHost,
     private readonly onRunStarted: (run: ObservedGenerationRun) => void,
   ) {}
 
@@ -265,7 +274,7 @@ class GenerationPseudoterminal implements vscode.Pseudoterminal {
   private unsubscribe: (() => void) | null = null;
 
   constructor(
-    private readonly platform: DatamimicPlatformService,
+    private readonly platform: GenerationUiHost,
     private readonly taskType: TaskType,
     private readonly onRunStarted: (run: ObservedGenerationRun) => void,
   ) {}
@@ -382,7 +391,7 @@ async function confirmUnsyncedOverride(issues: readonly SyncIssue[]): Promise<'p
 
 /** Shared save -> sync -> warn -> dispatch helper used by both commands and native VS Code Tasks. */
 async function prepareAndDispatchGeneration(
-  platform: DatamimicPlatformService,
+  platform: GenerationUiHost,
   taskType: TaskType,
 ): Promise<ObservedGenerationRun | null> {
   const workspace = platform.activeWorkspace;
@@ -430,7 +439,7 @@ async function prepareAndDispatchGeneration(
 
 /** Interactive generation launcher for the Command Palette and sidebar toolbar. */
 export async function launchGenerationInteractive(
-  platform: DatamimicPlatformService,
+  platform: GenerationUiHost,
   onRunStarted: (run: ObservedGenerationRun) => void,
 ): Promise<void> {
   const workspace = platform.activeWorkspace;

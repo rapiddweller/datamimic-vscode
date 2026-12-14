@@ -11,16 +11,28 @@ import { templateFlows } from '../../core/creation/container/templateFlows.js';
 import {
   type CreatedFile,
   type CreationFlow,
+  type CreationService,
   UploadFailedError,
   sourceProblem,
 } from '../../core/creation/index.js';
-import { CancellationError, PlatformErrorCode, PlatformException } from '../../core/platformHttp.js';
-import type { ActiveWorkspace, DatamimicPlatformService } from '../platformService.js';
+import {
+  type AuthSessionContext,
+  CancellationError,
+  PlatformErrorCode,
+  PlatformException,
+} from '../../core/platform/index.js';
+import type { ConnectedWorkspace } from '../../core/workspace/index.js';
 import { showCreationPanel } from './truck/creationPanel.js';
+
+export interface CreationUiHost {
+  readonly creationService: CreationService;
+  readonly activeWorkspace: ConnectedWorkspace | null;
+  currentAuthContext(): AuthSessionContext | null;
+}
 
 const CSV_SAMPLE_BYTES = 8 * 1024;
 
-function resolveTargetDir(workspace: ActiveWorkspace, resource?: vscode.Uri): string {
+function resolveTargetDir(workspace: ConnectedWorkspace, resource?: vscode.Uri): string {
   if (!resource || resource.scheme !== 'file') {
     return '';
   }
@@ -78,7 +90,7 @@ async function openCreatedAndNotify(files: readonly CreatedFile[]): Promise<void
 
 /** Composition root for "DATAMIMIC: New File from Template…". */
 export async function newFileFromTemplateCommand(
-  platform: DatamimicPlatformService,
+  platform: CreationUiHost,
   resource?: vscode.Uri,
 ): Promise<void> {
   const workspace = platform.activeWorkspace;
@@ -188,7 +200,7 @@ export async function newFileFromTemplateCommand(
 }
 
 async function runFromFileWizard(
-  platform: DatamimicPlatformService,
+  platform: CreationUiHost,
   options: {
     title: string;
     chooserTitle: string;
@@ -377,7 +389,7 @@ async function runFromFileWizard(
 
 /** Composition root for "DATAMIMIC: Generate Model from File…". */
 export async function generateModelFromFileCommand(
-  platform: DatamimicPlatformService,
+  platform: CreationUiHost,
   resource?: vscode.Uri,
 ): Promise<void> {
   await runFromFileWizard(platform, {
@@ -394,7 +406,7 @@ export async function generateModelFromFileCommand(
 
 /** Composition root for "DATAMIMIC: Migrate File (GWA / AMA)…". */
 export async function migrateFromFileCommand(
-  platform: DatamimicPlatformService,
+  platform: CreationUiHost,
   resource?: vscode.Uri,
 ): Promise<void> {
   await runFromFileWizard(platform, {

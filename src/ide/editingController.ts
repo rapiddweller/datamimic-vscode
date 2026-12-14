@@ -6,6 +6,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
+  type ConnectedWorkspace,
   type FileNotice,
   type OwnerRelation,
   StreamState,
@@ -13,7 +14,14 @@ import {
   UploadFailure,
   type WorkspaceUpdate,
 } from '../core/workspace/index.js';
-import type { ActiveWorkspace, DatamimicPlatformService } from './platformService.js';
+
+export interface EditingHost {
+  readonly activeWorkspace: ConnectedWorkspace | null;
+  readonly onWorkspaceChanged: vscode.Event<ConnectedWorkspace | null>;
+  readonly onWorkspaceUpdate: vscode.Event<{ workspace: ConnectedWorkspace; update: WorkspaceUpdate }>;
+  syncedFile(uriOrPath: vscode.Uri | string): SyncedFileRef | null;
+  log(message: string): void;
+}
 
 function ownerText(ownerName: string | null, relation: OwnerRelation): string {
   switch (relation) {
@@ -74,7 +82,7 @@ export class EditingController
   private missingPromptKey = '';
   private readonly disposables: vscode.Disposable[] = [];
 
-  constructor(private readonly platform: DatamimicPlatformService) {
+  constructor(private readonly platform: EditingHost) {
     this.statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90);
     this.statusBar.command = 'datamimic.fileActions';
     this.disposables.push(
@@ -99,7 +107,7 @@ export class EditingController
     );
   }
 
-  private onWorkspaceChanged(workspace: ActiveWorkspace | null): void {
+  private onWorkspaceChanged(workspace: ConnectedWorkspace | null): void {
     this.watcher?.dispose();
     this.watcher = null;
     this.shownPaths.clear();
@@ -118,7 +126,7 @@ export class EditingController
     this.refreshUi();
   }
 
-  private onWorkspaceUpdate(workspace: ActiveWorkspace, update: WorkspaceUpdate): void {
+  private onWorkspaceUpdate(workspace: ConnectedWorkspace, update: WorkspaceUpdate): void {
     if (this.platform.activeWorkspace !== workspace) {
       return;
     }
@@ -343,7 +351,7 @@ export class EditingController
     return ts !== undefined && Date.now() - ts < 2_000;
   }
 
-  private async promptMissingFiles(workspace: ActiveWorkspace, paths: Set<string>): Promise<void> {
+  private async promptMissingFiles(workspace: ConnectedWorkspace, paths: Set<string>): Promise<void> {
     if (paths.size === 0) {
       this.missingPromptKey = '';
       return;

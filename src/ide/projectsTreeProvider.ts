@@ -3,8 +3,19 @@
 // SPDX-License-Identifier: MIT
 
 import * as vscode from 'vscode';
-import type { PlatformProject } from '../core/projectsApi.js';
-import type { DatamimicPlatformService } from './platformService.js';
+import type { PlatformOrigin, PlatformProject } from '../core/platform/index.js';
+import type { ConnectedWorkspace } from '../core/workspace/index.js';
+import type { AuthState } from './platformSessionAdapter.js';
+
+export interface ProjectsTreeHost {
+  readonly authState: AuthState;
+  readonly onAuthChanged: vscode.Event<AuthState>;
+  readonly onWorkspaceChanged: vscode.Event<ConnectedWorkspace | null>;
+  listProjects(): Promise<PlatformProject[]>;
+  detectedOrigin(): PlatformOrigin | null;
+  activeProjectId(): string | null;
+  log(message: string): void;
+}
 
 export type ProjectTreeNode =
   | { readonly kind: 'account'; readonly label: string; readonly description: string }
@@ -21,22 +32,22 @@ export class ProjectsTreeProvider implements vscode.TreeDataProvider<ProjectTree
   private loading = false;
   private readonly disposables: vscode.Disposable[] = [];
 
-  constructor(private readonly platform: DatamimicPlatformService) {
+  constructor(private readonly host: ProjectsTreeHost) {
     this.disposables.push(
       this.changeEmitter,
-      platform.onAuthChanged(() => {
+      host.onAuthChanged(() => {
         this.cachedProjects = [];
         this.loadError = null;
         void this.refresh();
       }),
-      platform.onWorkspaceChanged(() => {
+      host.onWorkspaceChanged(() => {
         this.changeEmitter.fire(undefined);
       }),
     );
   }
 
   async refresh(): Promise<void> {
-    if (this.platform.authState.kind !== 'signedIn') {
+    if (this.host.authState.kind !== 'signedIn') {
       this.cachedProjects = [];
       this.loadError = null;
       this.changeEmitter.fire(undefined);
@@ -46,10 +57,10 @@ export class ProjectsTreeProvider implements vscode.TreeDataProvider<ProjectTree
     this.loadError = null;
     this.changeEmitter.fire(undefined);
     try {
-      this.cachedProjects = await this.platform.projects.list();
+      this.cachedProjects = await this.host.listProjects();
     } catch (error) {
       this.loadError = error instanceof Error ? error.message : String(error);
-      this.platform.log(`Failed to list projects: ${this.loadError}`);
+      this.host.log(`Failed to list projects: ${this.loadError}`);
     } finally {
       this.loading = false;
       this.changeEmitter.fire(undefined);
@@ -92,7 +103,7 @@ export class ProjectsTreeProvider implements vscode.TreeDataProvider<ProjectTree
     if (element) {
       return [];
     }
-    const auth = this.platform.authState;
+    const auth = this.host.authState;
     if (auth.kind !== 'signedIn') {
       return [];
     }
@@ -105,11 +116,11 @@ export class ProjectsTreeProvider implements vscode.TreeDataProvider<ProjectTree
       },
     ];
 
-    const detected = this.platform.detectedProject;
-    if (detected && !detected.identity.origin.equals(auth.origin)) {
+    const detectedOrigin = this.host.detectedOrigin();
+    if (detectedOrigin && !detectedOrigin.equals(auth.origin)) {
       items.push({
         kind: 'notice',
-        label: `Window folder belongs to ${detected.identity.origin.value}`,
+        label: `Window folder belongs to ${detectedOrigin.value}`,
         tooltip: 'Sign in to that platform to connect this folder.',
       });
     }
@@ -132,7 +143,7 @@ export class ProjectsTreeProvider implements vscode.TreeDataProvider<ProjectTree
       return items;
     }
 
-    const activeId = this.platform.activeWorkspace?.identity.projectId;
+    const activeId = this.host.activeProjectId();
     for (const project of this.cachedProjects) {
       items.push({
         kind: 'project',

@@ -12,6 +12,7 @@ export {
   PlatformErrorCode,
   PlatformException,
   PlatformHeader,
+  PlatformHttp,
   PlatformOrigin,
   SessionExpiredException,
   encodePath,
