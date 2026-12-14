@@ -3,10 +3,17 @@
 // SPDX-License-Identifier: MIT
 
 import * as vscode from 'vscode';
-import type { McpService, McpSettings } from '../core/mcp/index.js';
-import type { DatamimicPlatformService } from './platformService.js';
+import type { McpService, McpSettings, McpTarget } from '../core/mcp/index.js';
 
 export const MCP_PROVIDER_ID = 'datamimic.platformMcp';
+
+export interface McpProviderHost {
+  readonly onAuthChanged: vscode.Event<unknown>;
+  readonly onWorkspaceChanged: vscode.Event<unknown>;
+  createService(settings: () => McpSettings): McpService;
+  mcpTarget(): McpTarget | null;
+  log(message: string): void;
+}
 
 type CursorConfigMode = 'auto' | 'enabled' | 'disabled';
 
@@ -33,8 +40,8 @@ export class DatamimicMcpProvider
   private readonly service: McpService;
   private readonly disposables: vscode.Disposable[] = [];
 
-  constructor(private readonly platform: DatamimicPlatformService) {
-    this.service = platform.createMcpService(readSettings);
+  constructor(private readonly platform: McpProviderHost) {
+    this.service = platform.createService(readSettings);
     const unsubscribe = this.service.subscribe(() => this.changeEmitter.fire());
     this.disposables.push(
       this.changeEmitter,

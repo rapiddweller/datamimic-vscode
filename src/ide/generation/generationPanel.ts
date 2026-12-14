@@ -11,6 +11,7 @@ import { safeUnlink } from '../../core/fsUtils.js';
 import {
   EMPTY_COMMENT,
   type GenerationPanelMessage,
+  type GenerationService,
   type GenerationSnapshot,
   MAX_COMMENT_LENGTH,
   type ObservedGenerationRun,
@@ -22,7 +23,6 @@ import {
   operateFormatOf,
   runRefKey,
 } from '../../core/generation/index.js';
-import type { DatamimicPlatformService } from '../platformService.js';
 import { newNonce } from '../webviewHtml.js';
 import { openOperatePanel } from './operatePanel.js';
 
@@ -45,7 +45,7 @@ export class GenerationPanelManager implements vscode.Disposable {
   private readonly commentDrafts = new Map<string, string>();
 
   constructor(
-    private readonly platform: DatamimicPlatformService,
+    private readonly generationService: GenerationService,
     private readonly onHistoryChanged: () => void,
   ) {}
 
@@ -133,7 +133,7 @@ export class GenerationPanelManager implements vscode.Disposable {
   private async renderSnapshot(view: TaskViewState, snapshot: GenerationSnapshot): Promise<void> {
     if (isSucceededStatus(snapshot.status) && !view.artifactsLoaded) {
       try {
-        view.artifacts = await this.platform.generationService.artifacts(view.run.ref);
+        view.artifacts = await this.generationService.artifacts(view.run.ref);
         view.artifactsLoaded = true;
         view.artifactsError = null;
       } catch (error) {
@@ -192,7 +192,7 @@ export class GenerationPanelManager implements vscode.Disposable {
         break;
       case 'stop':
         try {
-          await this.platform.generationService.stop(view.run.ref);
+          await this.generationService.stop(view.run.ref);
           await this.refreshView(view);
           this.onHistoryChanged();
         } catch (error) {
@@ -227,7 +227,7 @@ export class GenerationPanelManager implements vscode.Disposable {
       return;
     }
     try {
-      const updated = await this.platform.generationService.updateComment(view.run.ref, trimmed);
+      const updated = await this.generationService.updateComment(view.run.ref, trimmed);
       view.savedComment = updated;
       view.commentError = null;
       this.commentDrafts.delete(view.key);
@@ -282,7 +282,7 @@ export class GenerationPanelManager implements vscode.Disposable {
         },
         async (_progress, token) => {
           await streamToFileAtomic(finalTarget, async (out) =>
-            this.platform.generationService.downloadArtifact(
+            this.generationService.downloadArtifact(
               view.run.ref,
               artifactPath,
               out,
@@ -323,7 +323,7 @@ export class GenerationPanelManager implements vscode.Disposable {
         },
         async (_progress, token) => {
           await streamToFileAtomic(picked.fsPath, async (out) =>
-            this.platform.generationService.downloadArtifacts(
+            this.generationService.downloadArtifacts(
               view.run.ref,
               out,
               () => !token.isCancellationRequested,
@@ -340,7 +340,7 @@ export class GenerationPanelManager implements vscode.Disposable {
   }
 
   private openOperate(view: TaskViewState, artifactPath: string): void {
-    openOperatePanel(this.platform.generationService, view.run.ref, artifactPath);
+    openOperatePanel(this.generationService, view.run.ref, artifactPath);
   }
 
   dispose(): void {
