@@ -323,6 +323,12 @@ export class WorkspaceManager {
           return;
         }
 
+        const accessInfo = await this.options.workspaceApi.access(detected.identity.projectId);
+        if (seq !== this.transitionSeq || !this.isAuthCurrent(auth)) {
+          releaseClaim();
+          return;
+        }
+
         const workspacePort: WorkspacePort = new WorkspaceSession(
           detected.identity.projectId,
           detected.folder,
@@ -333,6 +339,8 @@ export class WorkspaceManager {
           this.options.editor,
           (msg) => this.log(msg),
           projectRef,
+          accessInfo.canEdit,
+          accessInfo.role,
         );
 
         const connected: ConnectedWorkspace = {

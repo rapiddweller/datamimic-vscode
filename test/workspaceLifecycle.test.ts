@@ -301,4 +301,45 @@ describe('WorkspaceManager lifecycle ownership, fencing, and metadata validation
 
     await manager.close(true);
   });
+
+  it('marks project files read-only and skips edit locks when user lacks file.edit role', async () => {
+    platform.addProject('proj-ro', 'ReadOnlyProj');
+    platform.putFile('proj-ro', 'datamimic.xml', '<setup/>');
+    platform.projectActions.set('proj-ro', { 'project.view': true, 'file.edit': false });
+
+    const { sessions, http } = await signedIn();
+    const auth = sessions.currentContext()!;
+    const baseDir = path.join(tempRoot, 'projects-ro');
+
+    const manager = new WorkspaceManager({
+      workspaceApi: new WorkspaceApi(http),
+      locksApi: new LocksApi(http),
+      sessions,
+      clientBindingId: http.clientBindingId,
+      editor: { hasUnsavedEdits: () => false, filesChanged: () => {} },
+    });
+
+    const prepared = await manager.prepareProjectFolder(baseDir, { id: 'proj-ro', name: 'ReadOnlyProj' }, auth);
+    await manager.reconcile([prepared.targetDir], auth);
+    expect(manager.state.kind).toBe('connected');
+
+    const active = manager.active!;
+    active.workspace.applyFileEvent({ kind: 'visible', path: 'datamimic.xml' });
+    const fileState = active.workspace.getFileState('datamimic.xml');
+    expect(fileState.readOnly).toBe(true);
+    expect(fileState.readOnlyReason).toBe('role');
+    expect(fileState.projectRole).toBe('viewer');
+    expect(fileState.lockHeld).toBe(false);
+    expect(fileState.access.kind).not.toBe('mine');
+    expect(fileState.access.kind).not.toBe('acquiring');
+
+    // Grant edit role and refresh -> file becomes editable
+    platform.projectActions.set('proj-ro', { 'project.view': true, 'file.edit': true });
+    await active.workspace.syncNow();
+    const updatedState = active.workspace.getFileState('datamimic.xml');
+    expect(updatedState.readOnly).toBe(false);
+    expect(updatedState.readOnlyReason).toBeUndefined();
+
+    await manager.close(true);
+  });
 });

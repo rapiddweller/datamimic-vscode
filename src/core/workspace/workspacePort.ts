@@ -37,6 +37,8 @@ export interface WorkspacePathMapper {
 export interface FileState {
   readonly path: string;
   readonly readOnly: boolean;
+  readonly readOnlyReason?: 'role' | 'platform';
+  readonly projectRole?: string | null;
   readonly lockHeld: boolean;
   readonly access: WriteAccess;
   readonly upload: UploadState;

@@ -81,6 +81,7 @@ export class FakePlatform {
   public validPassword = 'secret';
   public activeSessions = new Set<string>();
   public revokedSessions = new Set<string>();
+  public projectActions = new Map<string, Record<string, boolean>>();
   public activeOAuthTokens = new Set<string>();
   public activeRefreshTokens = new Map<string, string>();
   public revokedOAuthTokens = new Set<string>();
@@ -511,7 +512,16 @@ export class FakePlatform {
 
     // Access roles
     if (method === 'GET' && sub === '/access') {
-      return sendJson(res, 200, { assignable_token_roles: project.assignableRoles });
+      const actions = this.projectActions.get(project.id) ?? {
+        'project.view': true,
+        'task.run': true,
+        'file.edit': true,
+      };
+      return sendJson(res, 200, {
+        role: actions['file.edit'] ? 'editor' : 'viewer',
+        actions,
+        assignable_token_roles: project.assignableRoles,
+      });
     }
 
     // Project access tokens
