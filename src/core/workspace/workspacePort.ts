@@ -3,11 +3,32 @@
 // SPDX-License-Identifier: MIT
 
 import type { ProjectRef } from '../platform/index.js';
-import type { UploadState } from './fileSaver.js';
+import type { UploadFailure, UploadState } from './fileSaver.js';
 import type { WriteAccess } from './lockService.js';
 import { DocumentRef } from './workspaceApi.js';
-import type { StreamState } from './workspaceEvents.js';
-import type { FileNotice, WorkspaceUpdateListener } from './workspaceSession.js';
+import type { OwnerRelation, StreamState } from './workspaceEvents.js';
+
+export type WorkspaceUpdate =
+  | { readonly kind: 'treeChanged' }
+  | { readonly kind: 'fileChanged'; readonly path: string }
+  | { readonly kind: 'streamChanged'; readonly state: StreamState }
+  | { readonly kind: 'missingLocally'; readonly paths: Set<string> }
+  | { readonly kind: 'syncProblem'; readonly message: string };
+
+/** The most urgent status notice for an editor showing a platform file. */
+export type FileNotice =
+  | { readonly kind: 'conflict'; readonly deletedOnPlatform: boolean }
+  | { readonly kind: 'uploadFailed'; readonly failure: UploadFailure; readonly message: string }
+  | {
+      readonly kind: 'lockedBy';
+      readonly ownerName: string | null;
+      readonly relation: OwnerRelation;
+      readonly generation: string;
+    }
+  | { readonly kind: 'liveUpdatesDown'; readonly state: StreamState }
+  | { readonly kind: 'platformUpdated' };
+
+export type WorkspaceUpdateListener = (update: WorkspaceUpdate) => void;
 
 /** Validated project-relative POSIX path (rejects empty, dot, backslash, and NUL segments). */
 export function parseProjectPath(raw: string): string {
