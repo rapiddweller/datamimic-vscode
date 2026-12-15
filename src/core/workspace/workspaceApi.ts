@@ -4,6 +4,7 @@
 
 import {
   EMPTY_BODY,
+  PlatformException,
   PlatformHeader,
   type PlatformHttp,
   encodePath,
@@ -122,8 +123,39 @@ function decodeTreeEntry(raw: unknown): TreeEntry {
 }
 
 /** First-party workspace routes; ETag and lock generation fence every change to an existing file. */
+export interface ProjectAccessInfo {
+  readonly canEdit: boolean;
+  readonly role: string | null;
+}
+
 export class WorkspaceApi {
   constructor(private readonly http: PlatformHttp) {}
+
+  /** Returns whether the signed-in user has permission to edit files in the project and their role. */
+  async access(projectId: string): Promise<ProjectAccessInfo> {
+    try {
+      const raw = expectRecord(
+        await this.http.getJson<unknown>(`/api/v2/projects/${encodePath(projectId)}/access`),
+        'project access response',
+      );
+      const role = expectOptionalNullableString(raw.role, 'project access role') ?? null;
+      if (Array.isArray(raw.actions)) {
+        return { canEdit: raw.actions.includes('file.edit'), role };
+      }
+      const actions = expectRecord(raw.actions, 'project access actions');
+      return { canEdit: actions['file.edit'] === true, role };
+    } catch (error) {
+      if (error instanceof PlatformException && error.status === 404) {
+        return { canEdit: true, role: null };
+      }
+      throw error;
+    }
+  }
+
+  /** Returns whether the signed-in user has permission to edit files in the project. */
+  async canEdit(projectId: string): Promise<boolean> {
+    return (await this.access(projectId)).canEdit;
+  }
 
   async tree(projectId: string): Promise<WorkspaceTree> {
     const raw = expectRecord(

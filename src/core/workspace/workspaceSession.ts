@@ -84,6 +84,8 @@ export class WorkspaceSession implements WorkspacePort {
     editor: LocalEditor,
     log: (message: string) => void = () => {},
     projectRef?: ProjectRef,
+    private canEditProject: boolean = true,
+    private projectRole: string | null = null,
   ) {
     const resolvedOrigin = projectRef?.origin ?? sessions.current()?.origin;
     if (!resolvedOrigin) {
@@ -207,7 +209,33 @@ export class WorkspaceSession implements WorkspacePort {
   }
 
   async syncNow(): Promise<void> {
+    if (this.closing) {
+      return;
+    }
+    await this.refreshAccess();
     await this.sync.syncNow();
+  }
+
+  private async refreshAccess(): Promise<void> {
+    const access = await this.workspace.access(this.projectId);
+    if (access.canEdit === this.canEditProject && access.role === this.projectRole) {
+      return;
+    }
+    const editChanged = access.canEdit !== this.canEditProject;
+    this.canEditProject = access.canEdit;
+    this.projectRole = access.role;
+    if (editChanged) {
+      if (!access.canEdit) {
+        this.locks.onStreamDown();
+      } else {
+        for (const projectPath of this.shown) {
+          if (!this.isReadOnly(projectPath)) {
+            this.locks.requestLease(projectPath);
+          }
+        }
+      }
+    }
+    this.emit({ kind: 'treeChanged' });
   }
 
   async refreshAndSync(): Promise<void> {
@@ -251,9 +279,12 @@ export class WorkspaceSession implements WorkspacePort {
   }
 
   getFileState(projectPath: string): FileState {
+    const readOnly = this.isReadOnly(projectPath);
     return {
       path: projectPath,
-      readOnly: this.isReadOnly(projectPath),
+      readOnly,
+      readOnlyReason: !this.canEditProject ? 'role' : readOnly ? 'platform' : undefined,
+      projectRole: this.projectRole,
       lockHeld: this.locks.generation(projectPath) !== undefined,
       access: this.locks.access(projectPath),
       upload: this.saver.state(projectPath),
@@ -402,6 +433,9 @@ export class WorkspaceSession implements WorkspacePort {
   }
 
   private isReadOnly(projectPath: string): boolean {
+    if (!this.canEditProject) {
+      return true;
+    }
     const entry = this.trees.current?.entry(projectPath);
     return entry ? isTreeEntryReadOnly(entry) : false;
   }

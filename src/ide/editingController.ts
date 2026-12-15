@@ -76,6 +76,8 @@ export class EditingController
 
   private readonly statusBar: vscode.StatusBarItem;
   private readonly shownPaths = new Set<string>();
+  /** Tracks the last session read-only state applied per TextEditor instance. */
+  private editorReadOnlyState = new WeakMap<vscode.TextEditor, boolean>();
   /** Paths recently mutated via VS Code IDE actions so the FS watcher does not misclassify them as external changes. */
   private readonly recentIdeMutations = new Map<string, number>();
   private watcher: vscode.FileSystemWatcher | null = null;
@@ -97,7 +99,10 @@ export class EditingController
       platform.onWorkspaceChanged((workspace) => this.onWorkspaceChanged(workspace)),
       platform.onWorkspaceUpdate(({ workspace, update }) => this.onWorkspaceUpdate(workspace, update)),
       vscode.window.onDidChangeVisibleTextEditors(() => this.syncVisibleEditors()),
-      vscode.window.onDidChangeActiveTextEditor(() => this.updateStatusBar()),
+      vscode.window.onDidChangeActiveTextEditor(() => {
+        this.updateStatusBar();
+        void this.syncActiveEditorReadOnly();
+      }),
       vscode.workspace.onDidCloseTextDocument((doc) => this.onDocumentClosed(doc)),
       vscode.workspace.onWillSaveTextDocument((event) => this.onWillSave(event)),
       vscode.workspace.onDidSaveTextDocument((doc) => this.onDocumentSaved(doc)),
@@ -111,6 +116,7 @@ export class EditingController
     this.watcher?.dispose();
     this.watcher = null;
     this.shownPaths.clear();
+    this.editorReadOnlyState = new WeakMap<vscode.TextEditor, boolean>();
     this.missingPromptKey = '';
 
     if (workspace) {
@@ -184,6 +190,7 @@ export class EditingController
       this.shownPaths.add(p);
     }
     this.updateStatusBar();
+    void this.syncActiveEditorReadOnly();
   }
 
   private onDocumentClosed(doc: vscode.TextDocument): void {
@@ -205,16 +212,16 @@ export class EditingController
     }
     const state = active.workspace.getFileState(ref.path);
     if (state.readOnly) {
-      void vscode.window.showWarningMessage(
-        `${ref.path} is shared from a global project and is read-only on the platform.`,
-      );
+      const msg = readOnlyDetail(ref.path, state.readOnlyReason, state.projectRole);
+      void vscode.window.showWarningMessage(msg);
+      event.waitUntil(Promise.reject(new Error(msg)));
       return;
     }
     if (state.access.kind === 'lockedBy') {
       const { ownerName, relation, generation } = state.access;
       void vscode.window
         .showWarningMessage(
-          `${ref.path} is locked by ${ownerText(ownerName, relation)}. Saved locally only until the lock is taken over.`,
+          `${ref.path} is locked by ${ownerText(ownerName, relation)}. Take over the lock before saving.`,
           'Take Over…',
         )
         .then((choice) => {
@@ -222,6 +229,8 @@ export class EditingController
             void this.takeOverLock(ref, ownerName, relation, generation);
           }
         });
+      event.waitUntil(Promise.reject(new Error(`${ref.path} is locked by ${ownerText(ownerName, relation)}.`)));
+      return;
     } else if (state.access.kind === 'acquiring') {
       active.workspace.requestLeaseIfNeeded(ref.path);
     }
@@ -404,9 +413,14 @@ export class EditingController
     const top = new vscode.Range(0, 0, 0, 0);
     const state = active.workspace.getFileState(ref.path);
     if (state.readOnly) {
+      const roleLabel = formatRoleLabel(state.projectRole);
+      const title =
+        state.readOnlyReason === 'role'
+          ? `DATAMIMIC: Read-only (${roleLabel ? `Role: ${roleLabel} — ` : ''}Editor or Owner required to edit)`
+          : 'DATAMIMIC: Shared from a global project (read-only)';
       return [
         new vscode.CodeLens(top, {
-          title: 'DATAMIMIC: Shared from a global project (read-only)',
+          title,
           command: '',
         }),
       ];
@@ -676,6 +690,44 @@ export class EditingController
     this.codeLensEmitter.fire();
     this.decorationEmitter.fire(undefined);
     this.updateStatusBar();
+    void this.syncActiveEditorReadOnly();
+  }
+
+  private async syncActiveEditorReadOnly(): Promise<void> {
+    const editor = vscode.window.activeTextEditor;
+    const active = this.platform.activeWorkspace;
+    if (!editor || !active) {
+      return;
+    }
+    const ref = this.platform.syncedFile(editor.document.uri);
+    if (!ref) {
+      return;
+    }
+    const state = active.workspace.getFileState(ref.path);
+    const shouldBeReadOnly = state.readOnly || state.access.kind === 'lockedBy';
+    this.syncFileMode(ref.localPath, shouldBeReadOnly);
+    if (this.editorReadOnlyState.get(editor) === shouldBeReadOnly) {
+      return;
+    }
+    this.editorReadOnlyState.set(editor, shouldBeReadOnly);
+    await vscode.commands.executeCommand(
+      shouldBeReadOnly
+        ? 'workbench.action.files.setActiveEditorReadonlyInSession'
+        : 'workbench.action.files.setActiveEditorWriteableInSession',
+    );
+  }
+
+  private syncFileMode(localPath: string, readOnly: boolean): void {
+    try {
+      const currentMode = fs.statSync(localPath).mode & 0o777;
+      const targetMode = readOnly ? 0o444 : 0o644;
+      if (currentMode !== targetMode) {
+        this.markIdeMutation(localPath);
+        fs.chmodSync(localPath, targetMode);
+      }
+    } catch {
+      // File may not exist locally yet.
+    }
   }
 
   private updateStatusBar(): void {
@@ -696,8 +748,15 @@ export class EditingController
 
     const state = workspace.workspace.getFileState(ref.path);
     if (state.readOnly) {
-      this.statusBar.text = '$(lock) DATAMIMIC: Read-only';
-      this.statusBar.tooltip = 'Shared from a global project; read-only here.';
+      const roleLabel = formatRoleLabel(state.projectRole);
+      this.statusBar.text =
+        state.readOnlyReason === 'role' && roleLabel
+          ? `$(lock) DATAMIMIC: Read-only (${roleLabel})`
+          : '$(lock) DATAMIMIC: Read-only';
+      this.statusBar.tooltip =
+        state.readOnlyReason === 'role'
+          ? `${roleLabel ? `Your project role is ${roleLabel}. ` : ''}Editor or Owner role is required to edit files.`
+          : 'Shared from a global project; read-only here.';
       this.statusBar.backgroundColor = undefined;
       this.statusBar.show();
       return;
@@ -756,4 +815,21 @@ export class EditingController
       d.dispose();
     }
   }
+}
+
+function formatRoleLabel(role: string | null | undefined): string | null {
+  if (!role) {
+    return null;
+  }
+  return role.charAt(0).toUpperCase() + role.slice(1).toLowerCase();
+}
+
+function readOnlyDetail(projectPath: string, reason?: 'role' | 'platform', role?: string | null): string {
+  if (reason === 'role') {
+    const roleLabel = formatRoleLabel(role);
+    return roleLabel
+      ? `${projectPath} is read-only (role: ${roleLabel}; Editor or Owner required to edit).`
+      : `${projectPath} is read-only because your project role does not allow editing.`;
+  }
+  return `${projectPath} is shared from a global project and is read-only on the platform.`;
 }

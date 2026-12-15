@@ -247,9 +247,8 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
       return;
     }
 
-    const openInNewWindow = (vscode.workspace.workspaceFolders?.length ?? 0) > 0;
     await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(prepared.targetDir), {
-      forceNewWindow: openInNewWindow,
+      forceNewWindow: false,
     });
   };
 
@@ -447,6 +446,9 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
 
     vscode.commands.registerCommand('datamimic.refreshProjects', async () => {
       await projectsProvider.refresh();
+      if (workspaceManager.active) {
+        await workspaceManager.active.workspace.syncNow();
+      }
     }),
 
     vscode.commands.registerCommand('datamimic.openProject', async (node?: ProjectTreeNode) => {
