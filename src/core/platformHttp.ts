@@ -438,21 +438,41 @@ export class PlatformHttp {
     if (this.boundOrigin && !session.origin.equals(this.boundOrigin)) {
       throw new Error('The DATAMIMIC session is connected to another platform.');
     }
-    const response = await sendPlatformRequest(
+    let response = await sendPlatformRequest(
       session.origin,
       method,
       path,
       body,
       {
         ...headers,
-        [PlatformHeader.COOKIE]: `${SESSION_COOKIE}=${session.sessionId}`,
+        ...sessionAuthHeaders(session),
         [PlatformHeader.CLIENT_BINDING]: this.clientBindingId,
       },
       signal,
     );
     if (response.status === 401) {
-      await this.sessions.expire(session);
-      throw new SessionExpiredException();
+      const refreshed = await this.sessions.refresh(session);
+      if (refreshed) {
+        response = await sendPlatformRequest(
+          refreshed.origin,
+          method,
+          path,
+          body,
+          {
+            ...headers,
+            ...sessionAuthHeaders(refreshed),
+            [PlatformHeader.CLIENT_BINDING]: this.clientBindingId,
+          },
+          signal,
+        );
+        if (response.status === 401) {
+          await this.sessions.expire(refreshed);
+          throw new SessionExpiredException();
+        }
+      } else {
+        await this.sessions.expire(session);
+        throw new SessionExpiredException();
+      }
     }
     return orThrow(response, method, path);
   }
@@ -485,11 +505,12 @@ export class PlatformHttp {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error('Download timed out.')), DOWNLOAD_TIMEOUT_MS);
     try {
-      const res = await fetch(`${session.origin.value}${path}`, {
+      let activeSession = session;
+      let res = await fetch(`${activeSession.origin.value}${path}`, {
         method: 'GET',
         headers: {
-          [PlatformHeader.ORIGIN]: session.origin.value,
-          [PlatformHeader.COOKIE]: `${SESSION_COOKIE}=${session.sessionId}`,
+          [PlatformHeader.ORIGIN]: activeSession.origin.value,
+          ...sessionAuthHeaders(activeSession),
           [PlatformHeader.CLIENT_BINDING]: this.clientBindingId,
         },
         redirect: 'manual',
@@ -497,7 +518,24 @@ export class PlatformHttp {
       });
 
       if (res.status === 401) {
-        await this.sessions.expire(session);
+        const refreshed = await this.sessions.refresh(activeSession);
+        if (refreshed) {
+          activeSession = refreshed;
+          res = await fetch(`${activeSession.origin.value}${path}`, {
+            method: 'GET',
+            headers: {
+              [PlatformHeader.ORIGIN]: activeSession.origin.value,
+              ...sessionAuthHeaders(activeSession),
+              [PlatformHeader.CLIENT_BINDING]: this.clientBindingId,
+            },
+            redirect: 'manual',
+            signal: controller.signal,
+          });
+        }
+      }
+
+      if (res.status === 401) {
+        await this.sessions.expire(activeSession);
         throw new SessionExpiredException();
       }
       if (res.status < 200 || res.status > 299) {
@@ -525,7 +563,7 @@ export class PlatformHttp {
           reader.releaseLock();
         }
       }
-      return new PlatformSessionFence(this.sessions, session);
+      return new PlatformSessionFence(this.sessions, activeSession);
     } finally {
       clearTimeout(timer);
     }
@@ -553,14 +591,27 @@ function writeChunk(output: Writable, chunk: Uint8Array): Promise<void> {
   });
 }
 
+export function sessionAuthHeaders(session: StoredSession): Record<string, string> {
+  if (session.kind === 'oauth') {
+    return { [PlatformHeader.AUTHORIZATION]: `Bearer ${session.accessToken}` };
+  }
+  return { [PlatformHeader.COOKIE]: `${SESSION_COOKIE}=${session.sessionId}` };
+}
+
 export function sessionsEqual(a: StoredSession | null | undefined, b: StoredSession | null | undefined): boolean {
   if (!a || !b) {
     return a === b;
   }
-  return a.origin.equals(b.origin) && a.sessionId === b.sessionId;
+  if (!a.origin.equals(b.origin)) {
+    return false;
+  }
+  if (a.kind === 'oauth' || b.kind === 'oauth') {
+    return a.kind === 'oauth' && b.kind === 'oauth' && a.accessToken === b.accessToken;
+  }
+  return a.sessionId === b.sessionId;
 }
 
-/** Opens a platform WebSocket authenticated with session cookie, exact Origin, and client binding. */
+/** Opens a platform WebSocket authenticated with session cookie or OAuth bearer token, exact Origin, and client binding. */
 export function openPlatformWebSocket(
   session: StoredSession,
   clientBindingId: string,
@@ -569,7 +620,7 @@ export function openPlatformWebSocket(
   return new WebSocket(session.origin.webSocketUrl(pathAndQuery), {
     headers: {
       [PlatformHeader.ORIGIN]: session.origin.value,
-      [PlatformHeader.COOKIE]: `${SESSION_COOKIE}=${session.sessionId}`,
+      ...sessionAuthHeaders(session),
       [PlatformHeader.CLIENT_BINDING]: clientBindingId,
     },
   });

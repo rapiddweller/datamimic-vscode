@@ -27,6 +27,18 @@ export {
 } from '../sessionService.js';
 export { ProjectsApi, type PlatformProject } from '../projectsApi.js';
 export {
+  DATAMIMIC_OAUTH_SCOPE,
+  NATIVE_CALLBACK_AUTHORITY,
+  NATIVE_CALLBACK_PATH,
+  buildNativeOAuthRedirectUri,
+  buildOAuthAuthorizationUrl,
+  createOAuthState,
+  createPkcePair,
+  exchangeOAuthCode,
+  registerOAuthClient,
+  type OAuthGrant,
+} from './oauthClient.js';
+export {
   createFeatureTransport,
   createProjectRef,
   parseProjectId,

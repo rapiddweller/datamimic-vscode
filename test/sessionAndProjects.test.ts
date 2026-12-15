@@ -11,8 +11,14 @@ import {
   ProjectsApi,
   SessionExpiredException,
   SessionService,
+  buildNativeOAuthRedirectUri,
+  buildOAuthAuthorizationUrl,
   createFeatureTransport,
+  createOAuthState,
+  createPkcePair,
   createProjectRef,
+  exchangeOAuthCode,
+  registerOAuthClient,
   parseProjectId,
   projectRefsEqual,
 } from '../src/core/platform/index.js';
@@ -70,7 +76,11 @@ describe('Session, Origin, and Projects API', () => {
 
     expect(savedSecret).toBeDefined();
     expect(savedSecret).not.toContain(platform.validPassword);
-    expect(sessions.current()?.sessionId).toBe(session.sessionId);
+    const current = sessions.current();
+    expect(current?.kind).toBe('cookie');
+    if (current?.kind === 'cookie' && session.kind === 'cookie') {
+      expect(current.sessionId).toBe(session.sessionId);
+    }
 
     platform.addProject('p-1', 'Alpha');
     platform.addProject('p-2', 'Beta');
@@ -92,7 +102,9 @@ describe('Session, Origin, and Projects API', () => {
     const session2 = await sessions.login(platform.origin, platform.validEmail, platform.validPassword);
     const revoked = await sessions.logout();
     expect(revoked).toBe(true);
-    expect(platform.revokedSessions.has(session2.sessionId)).toBe(true);
+    if (session2.kind === 'cookie') {
+      expect(platform.revokedSessions.has(session2.sessionId)).toBe(true);
+    }
     expect(sessions.current()).toBeNull();
   });
 
@@ -136,7 +148,11 @@ describe('Session, Origin, and Projects API', () => {
     expect(ctx1).not.toBeNull();
     expect(ctx1.isCurrent()).toBe(true);
     expect(Object.keys(ctx1)).not.toContain('sessionId');
-    expect(JSON.stringify(ctx1)).not.toContain(sessions.current()!.sessionId);
+    const firstSession = sessions.current()!;
+    expect(firstSession.kind).toBe('cookie');
+    if (firstSession.kind === 'cookie') {
+      expect(JSON.stringify(ctx1)).not.toContain(firstSession.sessionId);
+    }
 
     const transport = createFeatureTransport(new PlatformHttp(sessions, 'binding-ctx'));
     const pinned1 = transport.forContext(ctx1);
@@ -175,5 +191,76 @@ describe('Session, Origin, and Projects API', () => {
 
     platform.overrideProjectsPayload = { data: 'not-an-array', meta: { pagination: {} } };
     await expect(new ProjectsApi(http).list()).rejects.toThrow(/Invalid project search data/);
+  });
+
+  it('supports OAuth PKCE sign-in, single-flight refresh on 401, and logout revocation', async () => {
+    let savedSecret: string | undefined;
+    let expiredCount = 0;
+    const sessions = new SessionService(
+      {
+        load: () => savedSecret,
+        save: (value) => {
+          savedSecret = value;
+        },
+      },
+      () => {
+        expiredCount += 1;
+      },
+    );
+    await sessions.initialize();
+
+    const redirectUri = buildNativeOAuthRedirectUri(
+      platform.origin,
+      'vscode://rapiddweller.datamimic/oauth/callback',
+    );
+    const clientId = await registerOAuthClient(platform.origin, redirectUri);
+    const pkce = createPkcePair();
+    const state = createOAuthState();
+    const authUrl = new URL(
+      buildOAuthAuthorizationUrl({
+        origin: platform.origin,
+        clientId,
+        redirectUri,
+        codeChallenge: pkce.challenge,
+        state,
+      }),
+    );
+    expect(authUrl.searchParams.get('code_challenge')).toBe(pkce.challenge);
+    expect(authUrl.searchParams.get('resource')).toBe(`${platform.origin.value}/api/v2`);
+
+    const code = platform.issueOAuthCode(clientId, redirectUri, pkce.challenge);
+    const grant = await exchangeOAuthCode({
+      origin: platform.origin,
+      clientId,
+      code,
+      redirectUri,
+      codeVerifier: pkce.verifier,
+    });
+    const session = await sessions.loginWithOAuth(platform.origin, grant);
+    expect(session.kind).toBe('oauth');
+    expect(savedSecret).toBeDefined();
+
+    const http = new PlatformHttp(sessions, 'binding-oauth');
+    const me = await new AccountApi(http).me();
+    expect(me.email).toBe(platform.validEmail);
+
+    // Expire only the access token -> concurrent requests trigger one refresh rotation
+    platform.activeOAuthTokens.clear();
+    const [me1, me2] = await Promise.all([new AccountApi(http).me(), new AccountApi(http).me()]);
+    expect(me1.email).toBe(platform.validEmail);
+    expect(me2.email).toBe(platform.validEmail);
+    expect(expiredCount).toBe(0);
+
+    const refreshedSession = sessions.current();
+    expect(refreshedSession?.kind).toBe('oauth');
+    if (refreshedSession?.kind === 'oauth' && session.kind === 'oauth') {
+      expect(refreshedSession.accessToken).not.toBe(session.accessToken);
+      expect(refreshedSession.refreshToken).toBeDefined();
+    }
+
+    const revoked = await sessions.logout();
+    expect(revoked).toBe(true);
+    expect(sessions.current()).toBeNull();
+    expect(platform.revokedOAuthTokens.size).toBeGreaterThan(0);
   });
 });

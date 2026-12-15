@@ -73,6 +73,18 @@ export class PlatformSessionAdapter implements vscode.Disposable {
 
   async signIn(origin: PlatformOrigin, email: string, password: string): Promise<PlatformUser> {
     await this.options.sessions.login(origin, email, password, this.options.onBeforeLogin);
+    return this.finishSignIn(origin);
+  }
+
+  async signInWithOAuth(
+    origin: PlatformOrigin,
+    grant: import('../core/platform/index.js').OAuthGrant,
+  ): Promise<PlatformUser> {
+    await this.options.sessions.loginWithOAuth(origin, grant, this.options.onBeforeLogin);
+    return this.finishSignIn(origin);
+  }
+
+  private async finishSignIn(origin: PlatformOrigin): Promise<PlatformUser> {
     const user = await this.account.me();
     this.options.log(`Signed in as ${user.email} on ${origin.value}.`);
     this.setAuth({ kind: 'signedIn', origin, user });

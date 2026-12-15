@@ -2,6 +2,7 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
+import { createHash } from 'node:crypto';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -80,6 +81,11 @@ export class FakePlatform {
   public validPassword = 'secret';
   public activeSessions = new Set<string>();
   public revokedSessions = new Set<string>();
+  public activeOAuthTokens = new Set<string>();
+  public activeRefreshTokens = new Map<string, string>();
+  public revokedOAuthTokens = new Set<string>();
+  public registeredOAuthClients = new Map<string, string[]>();
+  public pendingOAuthCodes = new Map<string, { clientId: string; redirectUri: string; codeChallenge: string }>();
   public projects = new Map<string, FakeProject>();
   public templates: Array<{ label: string; extension: string }> = [
     { label: 'Model (.xml)', extension: '.xml' },
@@ -191,7 +197,18 @@ export class FakePlatform {
     }
   }
 
+  issueOAuthCode(clientId: string, redirectUri: string, codeChallenge: string): string {
+    const code = `code-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    this.pendingOAuthCodes.set(code, { clientId, redirectUri, codeChallenge });
+    return code;
+  }
+
   private isAuthenticated(req: http.IncomingMessage): boolean {
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice('Bearer '.length).trim();
+      return this.activeOAuthTokens.has(token);
+    }
     const cookie = req.headers.cookie ?? '';
     const match = cookie.match(new RegExp(`${SESSION_COOKIE}=([^;\\s]+)`));
     return Boolean(match && this.activeSessions.has(match[1]));
@@ -341,6 +358,78 @@ export class FakePlatform {
         this.revokedSessions.add(sid);
       }
       res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    // OAuth Dynamic Client Registration
+    if (method === 'POST' && pathname === '/api/v2/oauth/register') {
+      const payload = JSON.parse(rawBody.toString('utf8')) as { redirect_uris?: string[] };
+      const clientId = `client-${this.registeredOAuthClients.size + 1}`;
+      this.registeredOAuthClients.set(clientId, payload.redirect_uris ?? []);
+      return sendJson(res, 201, { client_id: clientId, redirect_uris: payload.redirect_uris ?? [] });
+    }
+
+    // OAuth Token Exchange & Refresh
+    if (method === 'POST' && pathname === '/api/v2/oauth/token') {
+      const params = new URLSearchParams(rawBody.toString('utf8'));
+      const grantType = params.get('grant_type');
+      const clientId = params.get('client_id') ?? '';
+      if (grantType === 'authorization_code') {
+        const code = params.get('code') ?? '';
+        const pending = this.pendingOAuthCodes.get(code);
+        const verifier = params.get('code_verifier') ?? '';
+        const challenge = createHash('sha256').update(verifier, 'ascii').digest('base64url');
+        if (
+          !pending ||
+          pending.clientId !== clientId ||
+          pending.redirectUri !== params.get('redirect_uri') ||
+          pending.codeChallenge !== challenge
+        ) {
+          return sendJson(res, 400, { error: 'invalid_grant' });
+        }
+        this.pendingOAuthCodes.delete(code);
+        const accessToken = `oat-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        const refreshToken = `ort-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        this.activeOAuthTokens.add(accessToken);
+        this.activeRefreshTokens.set(refreshToken, clientId);
+        return sendJson(res, 200, {
+          access_token: accessToken,
+          refresh_token: refreshToken,
+          token_type: 'Bearer',
+          expires_in: 3600,
+          scope: 'datamimic',
+        });
+      }
+      if (grantType === 'refresh_token') {
+        const refreshToken = params.get('refresh_token') ?? '';
+        if (this.activeRefreshTokens.get(refreshToken) !== clientId) {
+          return sendJson(res, 400, { error: 'invalid_grant' });
+        }
+        this.activeRefreshTokens.delete(refreshToken);
+        const accessToken = `oat-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        const nextRefresh = `ort-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        this.activeOAuthTokens.add(accessToken);
+        this.activeRefreshTokens.set(nextRefresh, clientId);
+        return sendJson(res, 200, {
+          access_token: accessToken,
+          refresh_token: nextRefresh,
+          token_type: 'Bearer',
+          expires_in: 3600,
+          scope: 'datamimic',
+        });
+      }
+      return sendJson(res, 400, { error: 'unsupported_grant_type' });
+    }
+
+    // OAuth Revocation
+    if (method === 'POST' && pathname === '/api/v2/oauth/revoke') {
+      const params = new URLSearchParams(rawBody.toString('utf8'));
+      const token = params.get('token') ?? '';
+      this.activeOAuthTokens.delete(token);
+      this.activeRefreshTokens.delete(token);
+      this.revokedOAuthTokens.add(token);
+      res.writeHead(200);
       res.end();
       return;
     }

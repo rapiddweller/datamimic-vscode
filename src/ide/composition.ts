@@ -33,6 +33,7 @@ import {
   type WorkspaceUpdate,
 } from '../core/workspace/index.js';
 import { signInInteractive, signOutInteractive } from './authUi.js';
+import { PlatformOAuthBroker } from './oauthBrowserFlow.js';
 import {
   generateModelFromFileCommand,
   migrateFromFileCommand,
@@ -286,6 +287,9 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
     }
   });
 
+  const oauthBroker = new PlatformOAuthBroker();
+  context.subscriptions.push(oauthBroker, vscode.window.registerUriHandler(oauthBroker));
+
   const authUiHost = {
     get authState() {
       return platformSession.authState;
@@ -293,6 +297,8 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
     detectedOrigin: () => detectedFolder?.identity.origin ?? null,
     signIn: (origin: Parameters<PlatformSessionAdapter['signIn']>[0], email: string, password: string) =>
       platformSession.signIn(origin, email, password),
+    signInWithBrowser: async (origin: Parameters<PlatformSessionAdapter['signIn']>[0]) =>
+      platformSession.signInWithOAuth(origin, await oauthBroker.authorizeInBrowser(origin)),
     signOut: () => platformSession.signOut(),
     log,
   };

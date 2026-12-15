@@ -10,6 +10,7 @@ export interface AuthUiHost {
   readonly authState: AuthState;
   detectedOrigin(): PlatformOrigin | null;
   signIn(origin: PlatformOrigin, email: string, password: string): Promise<PlatformUser>;
+  signInWithBrowser(origin: PlatformOrigin): Promise<PlatformUser>;
   signOut(): Promise<boolean>;
   log(message: string): void;
 }
@@ -30,7 +31,7 @@ export async function signInInteractive(
 
   while (true) {
     const enteredUrl = await vscode.window.showInputBox({
-      title: 'DATAMIMIC: Sign In (1/3)',
+      title: 'DATAMIMIC: Sign In',
       prompt: 'Enter the public URL of your DATAMIMIC Platform (for example, http://localhost:3000)',
       value: originRaw,
       ignoreFocusOut: true,
@@ -49,8 +50,50 @@ export async function signInInteractive(
     const origin = PlatformOrigin.parse(enteredUrl);
     originRaw = origin.value;
 
+    const method = await vscode.window.showQuickPick(
+      [
+        {
+          label: '$(globe) Sign in in Browser (SSO / OAuth)',
+          description: 'Recommended',
+          detail: `Open ${origin.value} in your browser and return to the IDE`,
+          id: 'browser' as const,
+        },
+        {
+          label: '$(key) Sign in with Email and Password',
+          detail: `Enter credentials directly for ${origin.value}`,
+          id: 'password' as const,
+        },
+      ],
+      {
+        title: `DATAMIMIC: Choose Sign-In Method (${origin.value})`,
+        placeHolder: 'Select how to authenticate with the DATAMIMIC Platform',
+        ignoreFocusOut: true,
+      },
+    );
+    if (!method) {
+      return false;
+    }
+
+    await context.globalState.update(LAST_ORIGIN_KEY, origin.value);
+
+    if (method.id === 'browser') {
+      try {
+        const user = await host.signInWithBrowser(origin);
+        void vscode.window.showInformationMessage(`Signed in to DATAMIMIC as ${user.email} (${origin.value}).`);
+        return true;
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        host.log(`Browser sign-in failed on ${origin.value}: ${detail}`);
+        const retry = await vscode.window.showErrorMessage(`DATAMIMIC sign-in failed: ${detail}`, 'Try Again');
+        if (retry !== 'Try Again') {
+          return false;
+        }
+        continue;
+      }
+    }
+
     const enteredEmail = await vscode.window.showInputBox({
-      title: 'DATAMIMIC: Sign In (2/3)',
+      title: 'DATAMIMIC: Sign In (1/2)',
       prompt: 'Enter your DATAMIMIC account email',
       value: email,
       ignoreFocusOut: true,
@@ -62,7 +105,7 @@ export async function signInInteractive(
     email = enteredEmail.trim();
 
     const password = await vscode.window.showInputBox({
-      title: 'DATAMIMIC: Sign In (3/3)',
+      title: 'DATAMIMIC: Sign In (2/2)',
       prompt: `Enter password for ${email} on ${origin.value} (never stored on disk)`,
       password: true,
       ignoreFocusOut: true,
@@ -72,7 +115,6 @@ export async function signInInteractive(
       return false;
     }
 
-    await context.globalState.update(LAST_ORIGIN_KEY, origin.value);
     await context.globalState.update(LAST_EMAIL_KEY, email);
 
     try {
