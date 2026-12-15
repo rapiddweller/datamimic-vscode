@@ -2,7 +2,7 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import { encodeQueryValue, type PlatformHttp } from '../platformHttp.js';
+import { type PlatformHttp, encodeQueryValue } from '../platform/index.js';
 import { DocumentRef } from '../workspace/index.js';
 
 const PREFIX = 'datamimic://project/';

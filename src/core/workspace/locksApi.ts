@@ -6,7 +6,7 @@ import {
   PlatformHeader,
   type PlatformHttp,
   encodeQueryValue,
-} from '../platformHttp.js';
+} from '../platform/index.js';
 import type { DocumentRef } from './workspaceApi.js';
 
 /** A fenced edit lease; generation accompanies every change and renewal of the file. */

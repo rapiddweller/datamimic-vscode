@@ -2,7 +2,7 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import type { AuthSessionContext, ProjectRef } from '../platform/index.js';
+import { type AuthSessionContext, type ProjectRef, isAuthContextValid } from '../platform/index.js';
 import type { FileTemplate, UploadTaskApi, WorkspaceApi, WorkspacePort } from '../workspace/index.js';
 import type { CreationFlow } from './creationFlow.js';
 import { type CreationSubmission, validateCreationSubmission } from './creationMessages.js';
@@ -117,13 +117,7 @@ export class CreationService {
   }
 
   private isAuthValid(project: ProjectRef, expected: AuthSessionContext): boolean {
-    const current = this.options.currentAuthContext();
-    return (
-      current !== null &&
-      current.epoch === expected.epoch &&
-      current.origin.equals(expected.origin) &&
-      project.origin.equals(expected.origin)
-    );
+    return isAuthContextValid(expected, this.options.currentAuthContext(), project);
   }
 
   private assertAuthCurrent(project: ProjectRef, expected: AuthSessionContext): void {

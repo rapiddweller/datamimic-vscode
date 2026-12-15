@@ -4,8 +4,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { type ProjectRef, createProjectRef } from '../platform/index.js';
-import type { SessionService } from '../sessionService.js';
+import { type ProjectRef, type SessionService, createProjectRef } from '../platform/index.js';
 import { FileSaver } from './fileSaver.js';
 import { LatestResult } from './latestResult.js';
 import { LockService } from './lockService.js';

@@ -3,9 +3,13 @@
 // SPDX-License-Identifier: MIT
 
 import { sleep } from '../asyncUtils.js';
-import type { AuthSessionContext } from '../platform/index.js';
-import { PlatformErrorCode, PlatformException, isTransientError } from '../platformHttp.js';
-import type { SessionService } from '../sessionService.js';
+import {
+  type AuthSessionContext,
+  PlatformErrorCode,
+  PlatformException,
+  type SessionService,
+  isTransientError,
+} from '../platform/index.js';
 import type { FolderIdentity } from '../workspace/index.js';
 import { DocumentUris, type LspApi } from './hostedLsp.js';
 import { type LspStreamPair, openLspStreamBridge } from './lspStreamBridge.js';

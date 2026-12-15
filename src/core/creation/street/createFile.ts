@@ -5,7 +5,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { sleep } from '../../asyncUtils.js';
-import { CancellationError, isTransientError } from '../../platformHttp.js';
+import { CancellationError, isTransientError } from '../../platform/index.js';
 import type { UploadTaskApi, WorkspaceApi, WorkspacePort } from '../../workspace/index.js';
 import type { Field } from '../creationFlow.js';
 import { type CreationRequest, targetPaths } from './creationRequest.js';

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import { PlatformErrorCode, PlatformException } from '../platformHttp.js';
+import { PlatformErrorCode, PlatformException } from '../platform/index.js';
 import type { LockGrant, LocksApi } from './locksApi.js';
 import { DocumentRef } from './workspaceApi.js';
 import type { LockProjection, OwnerRelation } from './workspaceEvents.js';

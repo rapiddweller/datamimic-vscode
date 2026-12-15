@@ -3,8 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { Writable } from 'node:stream';
-import type { AuthSessionContext, ProjectRef } from '../platform/index.js';
-import type { PlatformSessionFence } from '../platformHttp.js';
+import type { AuthSessionContext, PlatformSessionFence, ProjectRef } from '../platform/index.js';
 import type { GenerationApi, TaskArtifact } from './generationApi.js';
 import { GenerationRun, type GenerationSnapshot } from './generationRun.js';
 

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import { CancellationError } from './platformHttp.js';
+import { CancellationError } from './platform/index.js';
 
 /** Simple FIFO async mutex to serialize overlapping async workflows. */
 export class AsyncMutex {
