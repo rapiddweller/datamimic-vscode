@@ -24,7 +24,7 @@ import {
   type WorkspaceTree,
   isTreeEntryReadOnly,
 } from './workspaceApi.js';
-import type { WorkspaceUpdate } from './workspaceSession.js';
+import type { WorkspaceUpdate } from './workspacePort.js';
 
 export enum SyncStep {
   DOWNLOAD = 'DOWNLOAD',

@@ -13,11 +13,12 @@ export {
   PlatformException,
   PlatformHeader,
   PlatformHttp,
-  PlatformOrigin,
   SessionExpiredException,
+  createFeatureTransport,
   encodePath,
   encodeQueryValue,
   isTransientError,
+  type PlatformTransportPort,
 } from '../platformHttp.js';
 export {
   AccountApi,
@@ -39,12 +40,11 @@ export {
   type OAuthGrant,
 } from './oauthClient.js';
 export {
-  createFeatureTransport,
+  PlatformOrigin,
   createProjectRef,
   parseProjectId,
   projectRefsEqual,
   type AuthSessionContext,
-  type PlatformTransportPort,
   type ProjectRef,
 } from './identity.js';
 export {
