@@ -14,7 +14,6 @@ import {
   ProjectFolder,
   StreamState,
   WorkspaceApi,
-  type WorkspacePort,
   WorkspaceSession,
   parseProjectPath,
 } from '../src/core/workspace/index.js';
@@ -147,7 +146,7 @@ describe('Workspace folder, three-way sync, locks, and live event stream', () =>
     const missingEvents: Set<string>[] = [];
     const problemEvents: string[] = [];
 
-    const session: WorkspacePort = new WorkspaceSession(
+    const session = new WorkspaceSession(
       'proj-1',
       folder,
       new WorkspaceApi(http),
@@ -283,7 +282,7 @@ describe('Workspace folder, three-way sync, locks, and live event stream', () =>
 
     const { sessions, http } = await signedInSession();
     const folder = new ProjectFolder(path.join(tempRoot, 'collab'));
-    const session: WorkspacePort = new WorkspaceSession(
+    const session = new WorkspaceSession(
       'proj-ws',
       folder,
       new WorkspaceApi(http),

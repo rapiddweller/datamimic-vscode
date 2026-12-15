@@ -134,9 +134,7 @@ export interface WorkspacePort {
   readonly streamState: StreamState;
   readonly paths: WorkspacePathMapper;
 
-  start(): void;
   reconnect(): void;
-  beginShutdown(release: boolean): Promise<void>;
   syncNow(): Promise<void>;
   refreshAndSync(): Promise<void>;
   applyFileEvent(event: FileEvent): void;
