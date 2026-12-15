@@ -9,13 +9,11 @@ import {
   type PlatformHttp,
   encodePath,
   encodeQueryValue,
-} from '../platformHttp.js';
-import {
   expectArray,
   expectNonEmptyString,
   expectOptionalNullableString,
   expectRecord,
-} from '../platform/jsonDecode.js';
+} from '../platform/index.js';
 
 /** A validated path inside one platform project. Rejects anything that can escape or alias the project root. */
 export class DocumentRef {

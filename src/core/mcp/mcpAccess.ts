@@ -13,12 +13,12 @@ import {
   PlatformHeader,
   type PlatformHttp,
   type PlatformOrigin,
+  type PlatformUser,
   encodePath,
   encodeQueryValue,
   isTransientError,
-} from '../platformHttp.js';
-import { parsePlatformInstant } from '../platformTime.js';
-import type { PlatformUser } from '../sessionService.js';
+  parsePlatformInstant,
+} from '../platform/index.js';
 
 export const MCP_RENEWAL_MARGIN_MS = 4 * 60 * 60 * 1_000;
 const TOKEN_LIFETIME_MS = 24 * 60 * 60 * 1_000;

@@ -4,8 +4,7 @@
 
 import { PassThrough, Writable, type Readable } from 'node:stream';
 import type WebSocket from 'ws';
-import { encodeQueryValue, openPlatformWebSocket } from '../platformHttp.js';
-import type { SessionService } from '../sessionService.js';
+import { type SessionService, encodeQueryValue } from '../platform/index.js';
 
 export type LspLink = 'open' | 'closed';
 
@@ -92,15 +91,14 @@ export function openLspStreamBridge(options: WebSocketLspBridgeOptions): Promise
     pingIntervalMs = DEFAULT_PING_INTERVAL_MS,
   } = options;
 
-  const session = sessions.current();
-  if (!session) {
+  const wsPath = `/lsp/${encodeQueryValue(projectId)}?client_binding_id=${encodeQueryValue(clientBindingId)}`;
+  const handle = sessions.openWebSocket(clientBindingId, wsPath);
+  if (!handle) {
     return Promise.reject(new Error('Not signed in; the language server connection was not opened.'));
   }
 
-  const wsPath = `/lsp/${encodeQueryValue(projectId)}?client_binding_id=${encodeQueryValue(clientBindingId)}`;
-
   return new Promise<LspStreamPair>((resolve, reject) => {
-    const ws: WebSocket = openPlatformWebSocket(session, clientBindingId, wsPath);
+    const ws: WebSocket = handle.socket;
     const reader = new PassThrough();
     let pingTimer: ReturnType<typeof setInterval> | null = null;
     let settled = false;
@@ -162,7 +160,7 @@ export function openLspStreamBridge(options: WebSocketLspBridgeOptions): Promise
       log(`The platform did not open the language server connection: HTTP ${status}`);
       ws.terminate();
       if (status === 401) {
-        void sessions.expire(session);
+        void handle.expire();
       } else if (status === 403) {
         onRejected();
       } else {

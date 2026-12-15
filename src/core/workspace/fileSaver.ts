@@ -9,7 +9,7 @@ import {
   PlatformException,
   SessionExpiredException,
   isTransientError,
-} from '../platformHttp.js';
+} from '../platform/index.js';
 import { isLockLoss, type LockService } from './lockService.js';
 import { type FileBases, sha256 } from './projectFolder.js';
 import { DocumentRef, type WorkspaceApi } from './workspaceApi.js';

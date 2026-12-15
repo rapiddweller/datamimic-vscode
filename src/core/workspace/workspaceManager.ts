@@ -3,9 +3,14 @@
 // SPDX-License-Identifier: MIT
 
 import * as path from 'node:path';
-import { type AuthSessionContext, type ProjectRef, createProjectRef } from '../platform/index.js';
-import type { PlatformProject } from '../projectsApi.js';
-import type { SessionService } from '../sessionService.js';
+import {
+  type AuthSessionContext,
+  type PlatformProject,
+  type ProjectRef,
+  type SessionService,
+  createProjectRef,
+  isAuthContextValid,
+} from '../platform/index.js';
 import type { LocksApi } from './locksApi.js';
 import { type FolderIdentity, ProjectFolder, type SyncClaim } from './projectFolder.js';
 import type { LocalEditor } from './projectSync.js';
@@ -430,8 +435,7 @@ export class WorkspaceManager {
   }
 
   private isAuthCurrent(auth: AuthSessionContext): boolean {
-    const current = this.options.sessions.currentContext();
-    return current !== null && current.epoch === auth.epoch && current.origin.equals(auth.origin);
+    return isAuthContextValid(auth, this.options.sessions.currentContext());
   }
 
   private enqueue(task: () => Promise<void>): Promise<void> {

@@ -3,8 +3,11 @@
 // SPDX-License-Identifier: MIT
 
 import type WebSocket from 'ws';
-import { encodeQueryValue, openPlatformWebSocket } from '../platformHttp.js';
-import type { SessionService, StoredSession } from '../sessionService.js';
+import {
+  type PlatformSocketHandle,
+  type SessionService,
+  encodeQueryValue,
+} from '../platform/index.js';
 
 export interface TransportConfig {
   readonly keepalive_interval_seconds: number;
@@ -121,17 +124,17 @@ export class WorkspaceEventStream {
       return;
     }
     const generation = ++this.connectGeneration;
-    const session = this.sessions.current();
-    if (!session) {
-      this.setState(StreamState.UNAVAILABLE);
-      return;
-    }
     if (this.state !== StreamState.UNAVAILABLE) {
       this.setState(StreamState.CONNECTING);
     }
 
     const path = `/api/v2/projects/${encodeQueryValue(this.projectId)}/workspace/events?client_binding_id=${encodeQueryValue(this.clientBindingId)}`;
-    const ws = openPlatformWebSocket(session, this.clientBindingId, path);
+    const handle = this.sessions.openWebSocket(this.clientBindingId, path);
+    if (!handle) {
+      this.setState(StreamState.UNAVAILABLE);
+      return;
+    }
+    const ws = handle.socket;
     let handshakeHandled = false;
 
     ws.on('open', () => {
@@ -157,7 +160,7 @@ export class WorkspaceEventStream {
       if (this.closed || generation !== this.connectGeneration) {
         return;
       }
-      this.onConnectFailed(session, res.statusCode ?? -1);
+      this.onConnectFailed(handle, res.statusCode ?? -1);
     });
 
     ws.on('close', (code) => {
@@ -188,11 +191,11 @@ export class WorkspaceEventStream {
     });
   }
 
-  private onConnectFailed(session: StoredSession, statusCode: number): void {
+  private onConnectFailed(handle: PlatformSocketHandle, statusCode: number): void {
     this.log(`Live updates of ${this.projectId} did not connect: HTTP ${statusCode}`);
     if (statusCode === 401) {
       this.setState(StreamState.UNAVAILABLE);
-      void this.sessions.expire(session);
+      void handle.expire();
     } else if (statusCode === 403) {
       this.setState(StreamState.REFUSED);
     } else {

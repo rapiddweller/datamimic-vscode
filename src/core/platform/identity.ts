@@ -101,3 +101,23 @@ export interface AuthSessionContext {
   /** Runs [action] only while this session epoch is still active; returns undefined if stale. */
   runIfCurrent<T>(action: () => T): T | undefined;
 }
+
+/**
+ * Single authority for validating that [expected] matches [actual] (and optionally belongs to [project]).
+ */
+export function isAuthContextValid(
+  expected: AuthSessionContext,
+  actual: AuthSessionContext | null,
+  project?: ProjectRef,
+): boolean {
+  if (actual === null) {
+    return false;
+  }
+  if (actual.epoch !== expected.epoch || !actual.origin.equals(expected.origin)) {
+    return false;
+  }
+  if (project && !project.origin.equals(expected.origin)) {
+    return false;
+  }
+  return expected.isCurrent();
+}

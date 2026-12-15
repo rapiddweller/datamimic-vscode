@@ -4,21 +4,19 @@
 
 import type { Writable } from 'node:stream';
 import {
-  expectArray,
-  expectFiniteNumber,
-  expectNonEmptyString,
-  expectOptionalNullableString,
-  expectRecord,
-  expectString,
-} from '../platform/jsonDecode.js';
-import {
   PlatformHeader,
   type PlatformHttp,
   type PlatformOrigin,
   type PlatformSessionFence,
   encodePath,
   encodeQueryValue,
-} from '../platformHttp.js';
+  expectArray,
+  expectFiniteNumber,
+  expectNonEmptyString,
+  expectOptionalNullableString,
+  expectRecord,
+  expectString,
+} from '../platform/index.js';
 import type { OperateOutcome, OperateResponse, OperatedArtifact } from './operateRequest.js';
 
 export type TaskType = 'standard' | 'timed_5min' | 'timed_30min' | 'timed_1hour' | 'infinite';

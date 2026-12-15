@@ -35,6 +35,7 @@ const MODULE_CONTRACT: Readonly<Record<ModuleName, ModuleSpec>> = {
       'AuthSessionContext',
       'CancellationError',
       'DATAMIMIC_OAUTH_SCOPE',
+      'EMPTY_BODY',
       'NATIVE_CALLBACK_AUTHORITY',
       'NATIVE_CALLBACK_PATH',
       'OAuthGrant',
@@ -44,6 +45,8 @@ const MODULE_CONTRACT: Readonly<Record<ModuleName, ModuleSpec>> = {
       'PlatformHttp',
       'PlatformOrigin',
       'PlatformProject',
+      'PlatformSessionFence',
+      'PlatformSocketHandle',
       'PlatformTransportPort',
       'PlatformUser',
       'ProjectRef',
@@ -66,7 +69,9 @@ const MODULE_CONTRACT: Readonly<Record<ModuleName, ModuleSpec>> = {
       'expectOptionalNullableString',
       'expectRecord',
       'expectString',
+      'isAuthContextValid',
       'isTransientError',
+      'parsePlatformInstant',
       'parseProjectId',
       'projectRefsEqual',
       'registerOAuthClient',
@@ -301,14 +306,6 @@ function ownerModuleOf(relPath: string): ModuleName | null {
   return null;
 }
 
-const CORE_PLATFORM_LEGACY_ALLOWLIST = new Set([
-  'src/core/platformHttp.ts',
-  'src/core/platformTime.ts',
-  'src/core/projectsApi.ts',
-  'src/core/sessionService.ts',
-  'src/core/platform/jsonDecode.ts',
-]);
-
 function isTypeOnlyImport(stmt: ts.Statement): boolean {
   if (ts.isImportDeclaration(stmt) && stmt.importClause) {
     if (stmt.importClause.isTypeOnly) {
@@ -472,10 +469,8 @@ function analyzeArchitecture(overlays: ReadonlyMap<string, string> = new Map()):
       const isAllowedContainerException =
         fromRel === 'src/ide/creation/creationCommands.ts' &&
         toRel.startsWith('src/core/creation/container/');
-      const isAllowedCorePlatformLegacy =
-        isCore && toMod === 'platform' && CORE_PLATFORM_LEGACY_ALLOWLIST.has(toRel);
 
-      if (toRel !== targetContract.entry && !isAllowedContainerException && !isAllowedCorePlatformLegacy) {
+      if (toRel !== targetContract.entry && !isAllowedContainerException) {
         violations.push(`${fromRel} has forbidden deep import into ${toMod}: ${toRel}`);
       }
 
