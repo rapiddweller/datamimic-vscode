@@ -5,7 +5,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { AsyncMutex, sleep } from '../asyncUtils.js';
-import { CancellationError, PlatformErrorCode, PlatformException } from '../platformHttp.js';
+import { CancellationError, PlatformErrorCode, PlatformException } from '../platform/index.js';
 import type { FileSaver } from './fileSaver.js';
 import type { LockService } from './lockService.js';
 import {

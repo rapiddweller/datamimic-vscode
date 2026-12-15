@@ -4,7 +4,7 @@
 
 import type { Writable } from 'node:stream';
 import { AsyncMutex } from '../asyncUtils.js';
-import type { PlatformSessionFence } from '../platformHttp.js';
+import type { PlatformSessionFence } from '../platform/index.js';
 import {
   type GenerationApi,
   type PreviewContent,

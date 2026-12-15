@@ -2,9 +2,13 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import type { AuthSessionContext, ProjectRef } from '../platform/index.js';
-import { type PlatformHttp, encodeQueryValue } from '../platformHttp.js';
-import { projectRefsEqual } from '../platform/index.js';
+import {
+  type AuthSessionContext,
+  type PlatformHttp,
+  type ProjectRef,
+  encodeQueryValue,
+  projectRefsEqual,
+} from '../platform/index.js';
 import { CursorMcpConfig } from './cursorMcpConfig.js';
 import {
   McpAccess,

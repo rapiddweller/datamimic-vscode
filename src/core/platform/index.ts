@@ -9,10 +9,12 @@
 
 export {
   CancellationError,
+  EMPTY_BODY,
   PlatformErrorCode,
   PlatformException,
   PlatformHeader,
   PlatformHttp,
+  PlatformSessionFence,
   SessionExpiredException,
   createFeatureTransport,
   encodePath,
@@ -20,9 +22,11 @@ export {
   isTransientError,
   type PlatformTransportPort,
 } from '../platformHttp.js';
+export { parsePlatformInstant } from '../platformTime.js';
 export {
   AccountApi,
   SessionService,
+  type PlatformSocketHandle,
   type PlatformUser,
   type SessionStorage,
 } from '../sessionService.js';
@@ -42,6 +46,7 @@ export {
 export {
   PlatformOrigin,
   createProjectRef,
+  isAuthContextValid,
   parseProjectId,
   projectRefsEqual,
   type AuthSessionContext,

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import { encodeQueryValue, type PlatformHttp } from '../platformHttp.js';
+import { type PlatformHttp, encodeQueryValue } from '../platform/index.js';
 
 /** Wire value for the `file_type` multipart field of the upload task API. */
 export enum UploadFileType {

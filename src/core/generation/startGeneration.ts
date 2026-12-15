@@ -2,7 +2,7 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import type { AuthSessionContext } from '../platform/index.js';
+import { type AuthSessionContext, isAuthContextValid } from '../platform/index.js';
 import type { EditorSavePort, SyncIssue, WorkspacePort } from '../workspace/index.js';
 import type { GenerationApi, TaskType } from './generationApi.js';
 import {
@@ -75,17 +75,13 @@ export function describeSyncIssues(issues: readonly SyncIssue[]): string[] {
   return lines;
 }
 
-function isSameAuthContext(expected: AuthSessionContext, actual: AuthSessionContext | null): boolean {
-  return actual !== null && actual.epoch === expected.epoch && actual.origin.equals(expected.origin);
-}
-
 /**
  * Shared generation start workflow for both commands and native VS Code Tasks.
  * Flushes dirty saves and pending uploads first, refuses stale context, allows explicit user override
  * only for overridable sync issues, and dispatches once against the bound origin and project.
  */
 export async function startGeneration(input: StartGenerationInput): Promise<StartGenerationResult> {
-  if (!isSameAuthContext(input.auth, input.currentAuthContext())) {
+  if (!isAuthContextValid(input.auth, input.currentAuthContext(), input.workspace.project)) {
     return {
       kind: 'blocked',
       issues: [{ kind: 'staleContext', reason: 'Session changed before starting generation.' }],
@@ -111,7 +107,7 @@ export async function startGeneration(input: StartGenerationInput): Promise<Star
   }
 
   // Re-check auth context after async flush/prompt so a logout or switch never dispatches against stale state.
-  if (!isSameAuthContext(input.auth, input.currentAuthContext())) {
+  if (!isAuthContextValid(input.auth, input.currentAuthContext(), input.workspace.project)) {
     return {
       kind: 'blocked',
       issues: [{ kind: 'staleContext', reason: 'Session changed between flush and dispatch.' }],

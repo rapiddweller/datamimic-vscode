@@ -2,6 +2,7 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
+import type WebSocket from 'ws';
 import {
   EMPTY_BODY,
   PlatformErrorCode,
@@ -11,6 +12,7 @@ import {
   PlatformOrigin,
   SESSION_COOKIE,
   SessionExpiredException,
+  openPlatformWebSocket,
   orThrow,
   sendPlatformRequest,
   sessionsEqual,
@@ -65,6 +67,11 @@ export interface PlatformUser {
   readonly email: string;
   readonly first_name?: string | null;
   readonly last_name?: string | null;
+}
+
+export interface PlatformSocketHandle {
+  readonly socket: WebSocket;
+  expire(): Promise<void>;
 }
 
 export interface SessionStorage {
@@ -181,6 +188,19 @@ export class SessionService {
     }
     action();
     return true;
+  }
+
+  /** Opens an authenticated platform WebSocket without exposing raw session credentials. */
+  openWebSocket(clientBindingId: string, pathAndQuery: string): PlatformSocketHandle | null {
+    const session = this.current();
+    if (!session) {
+      return null;
+    }
+    const socket = openPlatformWebSocket(session, clientBindingId, pathAndQuery);
+    return {
+      socket,
+      expire: () => this.expire(session),
+    };
   }
 
   /** Signs in with email and password. Runs [beforeReplace] after validating the new cookie while current() is still the old session. */
