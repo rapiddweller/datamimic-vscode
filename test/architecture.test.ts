@@ -669,7 +669,7 @@ describe('Architecture dependency rules (TypeScript compiler API)', () => {
       };
     };
     expect(pkg.publisher).toBe('rapiddweller');
-    expect(pkg.name).toBe('datamimic-vscode');
+    expect(pkg.name).toBe('datamimic');
     expect(fs.existsSync(path.join(ROOT, pkg.icon))).toBe(true);
     expect(pkg.capabilities.virtualWorkspaces.supported).toBe(false);
     expect(pkg.capabilities.untrustedWorkspaces.supported).toBe(false);

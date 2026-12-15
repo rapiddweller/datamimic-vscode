@@ -10,7 +10,7 @@ import { ProjectFolder } from '../../src/core/workspace/projectFolder.js';
 import type { ExtensionTestSeam } from '../../src/ide/composition.js';
 import { FakePlatform, waitFor } from '../fakePlatform.js';
 
-const EXTENSION_ID = 'rapiddweller.datamimic-vscode';
+const EXTENSION_ID = 'rapiddweller.datamimic';
 
 async function testActivationCommandsAndCapabilities(ext: vscode.Extension<ExtensionTestSeam | undefined>): Promise<void> {
   const pkg = ext.packageJSON as {

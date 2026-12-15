@@ -1,5 +1,5 @@
 {
-  "name": "datamimic-vscode",
+  "name": "datamimic",
   "displayName": "DATAMIMIC",
   "description": "Work on DATAMIMIC Platform projects in VS Code: synced project folders, edit locks, hosted language server, generation runs, and MCP access for IDE agents.",
   "version": "0.1.0",
