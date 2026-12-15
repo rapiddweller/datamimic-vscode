@@ -32,7 +32,6 @@ import {
   LocksApi,
   ProjectFolder,
   WorkspaceApi,
-  type WorkspacePort,
   WorkspaceSession,
 } from '../src/core/workspace/index.js';
 import { FakePlatform } from './fakePlatform.js';
@@ -222,7 +221,7 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
     const api = new GenerationApi(http);
     const runs = new GenerationRunRegistry({ api });
     const folder = new ProjectFolder(path.join(tempRoot, 'pre-folder'));
-    const workspace: WorkspacePort = new WorkspaceSession(
+    const workspace = new WorkspaceSession(
       'p-pre',
       folder,
       new WorkspaceApi(http),
@@ -272,7 +271,7 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
 
       // 3. Failed sync (malformed tree payload) blocks flush and never reports synchronized
       const badFolder = new ProjectFolder(path.join(tempRoot, 'pre-bad-sync'));
-      const badWorkspace: WorkspacePort = new WorkspaceSession(
+      const badWorkspace = new WorkspaceSession(
         'p-pre',
         badFolder,
         new WorkspaceApi(http),

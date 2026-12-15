@@ -75,6 +75,7 @@ export interface WorkspaceManagerOptions {
 
 interface ActiveEntry {
   readonly active: ConnectedWorkspace;
+  readonly session: WorkspaceSession;
   readonly releaseClaim: () => void;
   unsubscribeUpdates: () => void;
   shutdownPromise: Promise<void> | null;
@@ -188,7 +189,7 @@ export class WorkspaceManager {
         throw new Error('Platform session ended while preparing the project folder.');
       }
 
-      const tempWorkspace: WorkspacePort = new WorkspaceSession(
+      const tempWorkspace = new WorkspaceSession(
         project.id,
         folder,
         this.options.workspaceApi,
@@ -334,7 +335,7 @@ export class WorkspaceManager {
           return;
         }
 
-        const workspacePort: WorkspacePort = new WorkspaceSession(
+        const workspacePort = new WorkspaceSession(
           detected.identity.projectId,
           detected.folder,
           this.options.workspaceApi,
@@ -358,6 +359,7 @@ export class WorkspaceManager {
 
         const entry: ActiveEntry = {
           active: connected,
+          session: workspacePort,
           releaseClaim,
           unsubscribeUpdates: () => {},
           shutdownPromise: null,
@@ -420,7 +422,7 @@ export class WorkspaceManager {
       entry.shutdownPromise = (async () => {
         try {
           await Promise.race([
-            entry.active.workspace.beginShutdown(releaseLocks),
+            entry.session.beginShutdown(releaseLocks),
             new Promise<void>((resolve) => {
               const timer = setTimeout(resolve, this.shutdownTimeoutMs);
               timer.unref?.();
