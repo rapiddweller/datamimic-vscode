@@ -329,21 +329,35 @@ function isTypeOnlyImport(stmt: ts.Statement): boolean {
   return false;
 }
 
-function extractModuleSpecifiers(sf: ts.SourceFile): Array<{ spec: string; typeOnly: boolean }> {
-  const specs: Array<{ spec: string; typeOnly: boolean }> = [];
+function extractModuleSpecifiers(
+  sf: ts.SourceFile,
+): Array<{ spec: string; typeOnly: boolean; deferred: boolean }> {
+  const specs: Array<{ spec: string; typeOnly: boolean; deferred: boolean }> = [];
   for (const stmt of sf.statements) {
     if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
-      specs.push({ spec: stmt.moduleSpecifier.text, typeOnly: isTypeOnlyImport(stmt) });
+      specs.push({ spec: stmt.moduleSpecifier.text, typeOnly: isTypeOnlyImport(stmt), deferred: false });
     } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
-      specs.push({ spec: stmt.moduleSpecifier.text, typeOnly: isTypeOnlyImport(stmt) });
+      specs.push({ spec: stmt.moduleSpecifier.text, typeOnly: isTypeOnlyImport(stmt), deferred: false });
     } else if (
       ts.isImportEqualsDeclaration(stmt) &&
       ts.isExternalModuleReference(stmt.moduleReference) &&
       ts.isStringLiteral(stmt.moduleReference.expression)
     ) {
-      specs.push({ spec: stmt.moduleReference.expression.text, typeOnly: false });
+      specs.push({ spec: stmt.moduleReference.expression.text, typeOnly: false, deferred: false });
     }
   }
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      node.arguments.length >= 1 &&
+      ts.isStringLiteralLike(node.arguments[0])
+    ) {
+      specs.push({ spec: node.arguments[0].text, typeOnly: false, deferred: true });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
   return specs;
 }
 
@@ -413,7 +427,7 @@ function analyzeArchitecture(overlays: ReadonlyMap<string, string> = new Map()):
     const deps: string[] = [];
     runtimeEdges.set(fromRel, deps);
 
-    for (const { spec, typeOnly } of extractModuleSpecifiers(sf)) {
+    for (const { spec, typeOnly, deferred } of extractModuleSpecifiers(sf)) {
       if (isCore && spec === 'vscode') {
         violations.push(`${fromRel} must not import vscode`);
         continue;
@@ -427,7 +441,7 @@ function analyzeArchitecture(overlays: ReadonlyMap<string, string> = new Map()):
       if (!toRel.startsWith('src/')) {
         continue;
       }
-      if (!typeOnly) {
+      if (!typeOnly && !deferred) {
         deps.push(toRel);
       }
 
@@ -616,6 +630,40 @@ describe('Architecture dependency rules (TypeScript compiler API)', () => {
       ]),
     );
     expect(leakedType.some((v) => v.includes('leaks internal type FileSaver'))).toBe(true);
+
+    // 6. Literal dynamic import() of vscode or IDE inside core
+    const dynamicVscode = analyzeArchitecture(
+      new Map([
+        [
+          'src/core/asyncUtils.ts',
+          fs.readFileSync(path.join(ROOT, 'src/core/asyncUtils.ts'), 'utf8') +
+            `\nexport function loadEditorForProbe() { return import('vscode'); }\n`,
+        ],
+      ]),
+    );
+    expect(dynamicVscode.some((v) => v.includes('src/core/asyncUtils.ts must not import vscode'))).toBe(true);
+
+    const dynamicIde = analyzeArchitecture(
+      new Map([
+        [
+          'src/core/platform/badDynamic.ts',
+          `export function loadIde() { return import('../../ide/composition.js'); }\n`,
+        ],
+      ]),
+    );
+    expect(dynamicIde.some((v) => v.includes('must not import IDE module'))).toBe(true);
+
+    // 7. Literal dynamic import() of a Node built-in inside core is allowed
+    const dynamicNode = analyzeArchitecture(
+      new Map([
+        [
+          'src/core/asyncUtils.ts',
+          fs.readFileSync(path.join(ROOT, 'src/core/asyncUtils.ts'), 'utf8') +
+            `\nexport function loadFsForProbe() { return import('node:fs'); }\n`,
+        ],
+      ]),
+    );
+    expect(dynamicNode).toEqual([]);
   });
 
   it('enforces Creation Container/Street/Truck separation without arbitrary file-count assertions', () => {

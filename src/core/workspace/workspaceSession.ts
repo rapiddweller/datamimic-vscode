@@ -6,7 +6,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type ProjectRef, createProjectRef } from '../platform/index.js';
 import type { SessionService } from '../sessionService.js';
-import { FileSaver, type UploadFailure } from './fileSaver.js';
+import { FileSaver } from './fileSaver.js';
 import { LatestResult } from './latestResult.js';
 import { LockService } from './lockService.js';
 import type { LocksApi } from './locksApi.js';
@@ -14,13 +14,13 @@ import { FileBases, type ProjectFolder } from './projectFolder.js';
 import { type LocalEditor, ProjectSync } from './projectSync.js';
 import { type WorkspaceApi, type WorkspaceTree, isTreeEntryReadOnly } from './workspaceApi.js';
 import {
-  type OwnerRelation,
   StreamState,
   type WorkspaceEvent,
   WorkspaceEventStream,
 } from './workspaceEvents.js';
 import type {
   FileEvent,
+  FileNotice,
   FileResolution,
   FileState,
   FlushOptions,
@@ -29,29 +29,11 @@ import type {
   SyncedFileRef,
   WorkspacePathMapper,
   WorkspacePort,
+  WorkspaceUpdate,
+  WorkspaceUpdateListener,
 } from './workspacePort.js';
 
-export type WorkspaceUpdate =
-  | { readonly kind: 'treeChanged' }
-  | { readonly kind: 'fileChanged'; readonly path: string }
-  | { readonly kind: 'streamChanged'; readonly state: StreamState }
-  | { readonly kind: 'missingLocally'; readonly paths: Set<string> }
-  | { readonly kind: 'syncProblem'; readonly message: string };
-
-/** The most urgent status notice for an editor showing a platform file. */
-export type FileNotice =
-  | { readonly kind: 'conflict'; readonly deletedOnPlatform: boolean }
-  | { readonly kind: 'uploadFailed'; readonly failure: UploadFailure; readonly message: string }
-  | {
-      readonly kind: 'lockedBy';
-      readonly ownerName: string | null;
-      readonly relation: OwnerRelation;
-      readonly generation: string;
-    }
-  | { readonly kind: 'liveUpdatesDown'; readonly state: StreamState }
-  | { readonly kind: 'platformUpdated' };
-
-export type WorkspaceUpdateListener = (update: WorkspaceUpdate) => void;
+export type { FileNotice, WorkspaceUpdate, WorkspaceUpdateListener };
 
 /**
  * Coordinates one synced platform project folder: tree, live locks, edit leases, uploads, and three-way sync.
