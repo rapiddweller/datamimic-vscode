@@ -316,7 +316,7 @@ class GenerationPseudoterminal implements vscode.Pseudoterminal {
       return;
     }
 
-    let run: ObservedGenerationRun | null;
+    let run: ObservedGenerationRun | UnobservedRun | null;
     try {
       this.writeLine(`Syncing local files for "${workspace.identity.projectName}"…`);
       run = await prepareAndDispatchGeneration(this.platform, this.taskType);
@@ -328,6 +328,12 @@ class GenerationPseudoterminal implements vscode.Pseudoterminal {
     }
     if (!run) {
       this.writeLine('Generation cancelled before dispatch.');
+      this.closeEmitter.fire(1);
+      return;
+    }
+    if ('unobserved' in run) {
+      // The task cannot report a result, so it must not end as successful.
+      this.writeLine(run.unobserved);
       this.closeEmitter.fire(1);
       return;
     }
@@ -389,11 +395,16 @@ async function confirmUnsyncedOverride(issues: readonly SyncIssue[]): Promise<'p
   return answer === 'Generate Anyway' ? 'proceed' : 'cancel';
 }
 
+/** A run that the platform accepted but that this window cannot observe. */
+interface UnobservedRun {
+  readonly unobserved: string;
+}
+
 /** Shared save -> sync -> warn -> dispatch helper used by both commands and native VS Code Tasks. */
 async function prepareAndDispatchGeneration(
   platform: GenerationUiHost,
   taskType: TaskType,
-): Promise<ObservedGenerationRun | null> {
+): Promise<ObservedGenerationRun | UnobservedRun | null> {
   const workspace = platform.activeWorkspace;
   if (!workspace) {
     throw new Error('Open a synced DATAMIMIC project folder before generating data.');
@@ -431,6 +442,9 @@ async function prepareAndDispatchGeneration(
   if (outcome.kind === 'cancelled') {
     return null;
   }
+  if (outcome.kind === 'startedUnobserved') {
+    return { unobserved: outcome.reason };
+  }
   if (outcome.kind === 'blocked') {
     throw new Error(describeSyncIssues(outcome.issues).join('; ') || 'Could not start generation.');
   }
@@ -458,7 +472,9 @@ export async function launchGenerationInteractive(
 
   try {
     const run = await prepareAndDispatchGeneration(platform, picked.taskType);
-    if (run) {
+    if (run && 'unobserved' in run) {
+      void vscode.window.showWarningMessage(run.unobserved);
+    } else if (run) {
       onRunStarted(run);
     }
   } catch (error) {

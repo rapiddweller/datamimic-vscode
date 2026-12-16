@@ -33,6 +33,8 @@ export type StartGenerationResult =
       readonly ref: RunRef;
       readonly taskId: string;
     }
+  /** The platform accepted the run, but the sign-in ended before it could be observed. Do not dispatch again. */
+  | { readonly kind: 'startedUnobserved'; readonly taskId: string; readonly reason: string }
   | { readonly kind: 'cancelled' }
   | { readonly kind: 'blocked'; readonly issues: readonly SyncIssue[]; readonly overridable: boolean };
 
@@ -116,9 +118,18 @@ export async function startGeneration(input: StartGenerationInput): Promise<Star
   }
 
   input.onStage?.('dispatching');
-  const boundApi = input.api.boundTo(input.auth.origin);
+  const boundApi = input.api.forContext(input.auth);
   const startedAt = Date.now();
   const dispatch = await boundApi.dispatch(input.workspace.project.projectId, input.taskType);
+  if (!isAuthContextValid(input.auth, input.currentAuthContext(), input.workspace.project)) {
+    return {
+      kind: 'startedUnobserved',
+      taskId: dispatch.taskId,
+      reason:
+        `Generation run ${dispatch.taskId} started, but your DATAMIMIC session changed. ` +
+        'It continues on the platform and is not shown here. Do not start it again.',
+    };
+  }
   const ref: RunRef = {
     project: input.workspace.project,
     taskId: dispatch.taskId,

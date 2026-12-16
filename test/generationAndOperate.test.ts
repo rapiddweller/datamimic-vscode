@@ -23,6 +23,13 @@ import { ProjectFolder } from '../src/core/workspace/projectFolder.js';
 import { WorkspaceApi } from '../src/core/workspace/workspaceApi.js';
 import { WorkspaceSession } from '../src/core/workspace/workspaceSession.js';
 import { FakePlatform } from './fakePlatform.js';
+import { createGenerationService } from '../src/core/generation/index.js';
+import {
+  buildNativeOAuthRedirectUri,
+  createPkcePair,
+  exchangeOAuthCode,
+  registerOAuthClient,
+} from '../src/core/platform/index.js';
 import { testTransport } from './testTransport.js';
 
 describe('Generation runs, history, nested artifacts, task comments, and Operate API', () => {
@@ -197,6 +204,104 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
     expect(rendered).toContain('Task: task-latest');
     expect(rendered).toContain('All operations applied.');
     expect(rendered).toContain('<ok/>');
+  });
+
+  it('does not poll a run with the credentials of a later sign-in', async () => {
+    platform.addProject('p-switch', 'Switch');
+    const sessions = new SessionService({ load: () => undefined, save: () => {} });
+    await sessions.initialize();
+    const signIn = () => sessions.login(platform.origin, platform.validEmail, platform.validPassword);
+    await signIn();
+    const transport = testTransport(sessions, 'switch-client');
+    const service = createGenerationService({ transport, pollIntervalMs: 60_000 });
+    const { taskId } = await new GenerationApi(transport.http).dispatch('p-switch', 'standard');
+    const run = service.observe({
+      project: createProjectRef(platform.origin, 'p-switch'),
+      taskId,
+      auth: sessions.currentContext()!,
+    });
+    let ended = 0;
+    run.subscribe(() => {}, () => (ended += 1));
+    await run.refreshNow();
+
+    await signIn();
+
+    await expect(run.refreshNow()).rejects.toThrow(/closed/);
+    expect(ended).toBe(1);
+    expect(service.activeObservedRunCount).toBe(0);
+    service.dispose();
+  });
+
+  it('keeps observing a run across a token refresh', async () => {
+    platform.addProject('p-refresh', 'Refresh');
+    const sessions = new SessionService({ load: () => undefined, save: () => {} });
+    await sessions.initialize();
+    const redirectUri = buildNativeOAuthRedirectUri(platform.origin, 'vscode://rapiddweller.datamimic/oauth');
+    const clientId = await registerOAuthClient(platform.origin, redirectUri);
+    const pkce = createPkcePair();
+    const code = platform.issueOAuthCode(clientId, redirectUri, pkce.challenge);
+    await sessions.loginWithOAuth(
+      platform.origin,
+      await exchangeOAuthCode({ origin: platform.origin, clientId, code, redirectUri, codeVerifier: pkce.verifier }),
+    );
+    const transport = testTransport(sessions, 'refresh-client');
+    const service = createGenerationService({ transport, pollIntervalMs: 60_000 });
+    const { taskId } = await new GenerationApi(transport.http).dispatch('p-refresh', 'standard');
+    const run = service.observe({
+      project: createProjectRef(platform.origin, 'p-refresh'),
+      taskId,
+      auth: sessions.currentContext()!,
+    });
+    let ended = 0;
+    run.subscribe(() => {}, () => (ended += 1));
+    await run.refreshNow();
+    const before = sessions.current();
+
+    platform.activeOAuthTokens.clear();
+    await run.refreshNow();
+
+    expect(sessions.current()).not.toBe(before);
+    expect(ended).toBe(0);
+    expect(service.activeObservedRunCount).toBe(1);
+    service.dispose();
+  });
+
+  it('reports an accepted run as unobserved when the session changes during dispatch', async () => {
+    let current = true;
+    const auth = {
+      epoch: 1,
+      origin: platform.origin,
+      isCurrent: () => current,
+      assertCurrent: () => {},
+      runIfCurrent: <T>(action: () => T) => action(),
+    };
+    const boundContexts: unknown[] = [];
+    const api = {
+      forContext: (context: unknown) => {
+        boundContexts.push(context);
+        return api;
+      },
+      boundTo: () => api,
+      dispatch: async () => {
+        current = false;
+        return { taskId: 'task-1' };
+      },
+    } as unknown as GenerationApi;
+
+    const result = await startGeneration({
+      workspace: {
+        project: createProjectRef(platform.origin, 'p-late'),
+        flush: async () => ({ kind: 'synchronized' }),
+      } as unknown as WorkspaceSession,
+      auth,
+      taskType: 'standard',
+      api,
+      runs: new GenerationRunRegistry({ api }),
+      currentAuthContext: () => auth,
+    });
+
+    expect(result).toMatchObject({ kind: 'startedUnobserved', taskId: 'task-1' });
+    expect(boundContexts[0]).toBe(auth);
   });
 
   it('enforces explicit save/sync precondition before generation dispatch (success, failed save, sync error, override, cancel, stale context)', async () => {
