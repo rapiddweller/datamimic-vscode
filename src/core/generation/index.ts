@@ -4,6 +4,7 @@
 
 /**
  * Public entry point of the Generation core module.
+ * `GenerationApi`, `GenerationRun`, `GenerationRunRegistry`, and `startGeneration` remain strictly private.
  */
 
 export { artifactSaveTarget, artifactTarget } from './artifactTarget.js';
@@ -13,17 +14,19 @@ export {
   TASK_TYPES,
   isSucceededStatus,
   isTerminalStatus,
-  isValidArtifactPath,
   type GenerationTask,
   type TaskArtifact,
   type TaskComment,
-  type TaskLog,
-  type TaskObservation,
   type TaskStatus,
   type TaskType,
 } from './generationApi.js';
-export { GenerationService } from './generationService.js';
 export { type GenerationSnapshot } from './generationRun.js';
+export {
+  createGenerationService,
+  type GenerationService,
+  type CreateGenerationServiceOptions,
+  type GenerationStartOptions,
+} from './generationService.js';
 export {
   OPERATE_FORMATS,
   OperateRequest,
@@ -32,14 +35,12 @@ export {
   renderOperateResponse,
 } from './operateRequest.js';
 export {
-  GenerationRunRegistry,
   runRefKey,
   type ObservedGenerationRun,
   type RunRef,
 } from './runRegistry.js';
 export {
   describeSyncIssues,
-  startGeneration,
   type StartGenerationResult,
 } from './startGeneration.js';
 export {

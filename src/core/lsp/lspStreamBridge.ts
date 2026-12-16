@@ -4,7 +4,7 @@
 
 import { PassThrough, Writable, type Readable } from 'node:stream';
 import type WebSocket from 'ws';
-import { type SessionService, encodeQueryValue } from '../platform/index.js';
+import { type PlatformTransport, encodeQueryValue } from '../platform/index.js';
 
 export type LspLink = 'open' | 'closed';
 
@@ -67,8 +67,7 @@ export function frameLspMessage(body: Buffer | string): Buffer {
 }
 
 export interface WebSocketLspBridgeOptions {
-  readonly sessions: SessionService;
-  readonly clientBindingId: string;
+  readonly transport: Pick<PlatformTransport, 'clientBindingId' | 'openWebSocket'>;
   readonly projectId: string;
   readonly onRejected: () => void;
   readonly onLink?: (link: LspLink) => void;
@@ -82,8 +81,7 @@ export interface WebSocketLspBridgeOptions {
  */
 export function openLspStreamBridge(options: WebSocketLspBridgeOptions): Promise<LspStreamPair> {
   const {
-    sessions,
-    clientBindingId,
+    transport,
     projectId,
     onRejected,
     onLink = () => {},
@@ -91,8 +89,8 @@ export function openLspStreamBridge(options: WebSocketLspBridgeOptions): Promise
     pingIntervalMs = DEFAULT_PING_INTERVAL_MS,
   } = options;
 
-  const wsPath = `/lsp/${encodeQueryValue(projectId)}?client_binding_id=${encodeQueryValue(clientBindingId)}`;
-  const handle = sessions.openWebSocket(clientBindingId, wsPath);
+  const wsPath = `/lsp/${encodeQueryValue(projectId)}?client_binding_id=${encodeQueryValue(transport.clientBindingId)}`;
+  const handle = transport.openWebSocket(wsPath);
   if (!handle) {
     return Promise.reject(new Error('Not signed in; the language server connection was not opened.'));
   }

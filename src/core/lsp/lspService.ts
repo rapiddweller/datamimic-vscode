@@ -2,16 +2,16 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import { sleep } from '../asyncUtils.js';
 import {
   type AuthSessionContext,
   PlatformErrorCode,
   PlatformException,
-  type SessionService,
+  type PlatformTransport,
   isTransientError,
+  sleep,
 } from '../platform/index.js';
 import type { FolderIdentity } from '../workspace/index.js';
-import { DocumentUris, type LspApi } from './hostedLsp.js';
+import { DocumentUris, LspApi } from './hostedLsp.js';
 import { type LspStreamPair, openLspStreamBridge } from './lspStreamBridge.js';
 import { Reconnector } from './reconnector.js';
 
@@ -65,10 +65,7 @@ export interface LspClientHost {
 }
 
 export interface LspServiceOptions {
-  readonly api: LspApi;
-  readonly sessions: SessionService;
-  readonly clientBindingId: string;
-  readonly currentAuthContext: () => AuthSessionContext | null;
+  readonly transport: Pick<PlatformTransport, 'clientBindingId' | 'http' | 'currentContext' | 'openWebSocket'>;
   readonly host: LspClientHost;
   readonly log: (message: string) => void;
   /** Called when a connect finds the language server turned off on the platform. */
@@ -80,6 +77,10 @@ export interface LspServiceOptions {
 
 const ENABLE_CHECKS = 9;
 const ENABLE_CHECK_INTERVAL_MS = 5_000;
+
+export function createLspService(options: LspServiceOptions): LspService {
+  return new LspService(options);
+}
 
 /**
  * Single owner of the hosted language server connection lifecycle:
@@ -95,8 +96,10 @@ export class LspService {
   private hostRunning = false;
   private generation = 0;
   private disposed = false;
+  private readonly api: LspApi;
 
   constructor(private readonly options: LspServiceOptions) {
+    this.api = new LspApi(options.transport.http);
     this.reconnector = new Reconnector(() => this.reconnect(), options.reconnectWaitsMs);
   }
 
@@ -114,7 +117,7 @@ export class LspService {
   /** Connects [target]. Any earlier connection ends first. Sets SIGNED_OUT or FAILED when not eligible. */
   async connect(target: LspTarget): Promise<void> {
     this.target = target;
-    const auth = this.options.currentAuthContext();
+    const auth = this.options.transport.currentContext();
     if (!auth) {
       this.reconnector.stop();
       await this.teardown();
@@ -148,7 +151,7 @@ export class LspService {
 
   /** Enables the server on the platform, then waits until the platform reports it on. */
   async turnOn(target: LspTarget): Promise<void> {
-    const auth = this.options.currentAuthContext();
+    const auth = this.options.transport.currentContext();
     if (!auth) {
       return;
     }
@@ -179,7 +182,7 @@ export class LspService {
   }
 
   async turnOff(target: LspTarget): Promise<void> {
-    const auth = this.options.currentAuthContext();
+    const auth = this.options.transport.currentContext();
     if (!auth) {
       return;
     }
@@ -201,7 +204,7 @@ export class LspService {
 
   private async reconnect(): Promise<void> {
     const target = this.target;
-    const auth = this.options.currentAuthContext();
+    const auth = this.options.transport.currentContext();
     if (!target || !auth || this.disposed) {
       return;
     }
@@ -217,7 +220,7 @@ export class LspService {
 
     let init;
     try {
-      init = await this.options.api.init(projectId);
+      init = await this.api.init(projectId);
     } catch (error) {
       if (!isCurrent()) {
         return this.state.status;
@@ -260,8 +263,7 @@ export class LspService {
           throw new Error('The language server connection is obsolete.');
         }
         const stream = await openLspStreamBridge({
-          sessions: this.options.sessions,
-          clientBindingId: this.options.clientBindingId,
+          transport: this.options.transport,
           projectId,
           onRejected: () => {
             if (isCurrent()) {
@@ -320,7 +322,7 @@ export class LspService {
 
   private async setEnabled(identity: FolderIdentity, enabled: boolean, auth: AuthSessionContext): Promise<boolean> {
     try {
-      await this.options.api.setEnabled(identity.projectId, enabled);
+      await this.api.setEnabled(identity.projectId, enabled);
       if (!auth.isCurrent()) {
         return false;
       }

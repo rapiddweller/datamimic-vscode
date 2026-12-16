@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: MIT
 
 import {
-  PlatformHeader,
-  type PlatformHttp,
+  type PlatformHttpClient,
+  PlatformProtocolHeader,
   encodeQueryValue,
 } from '../platform/index.js';
 import type { DocumentRef } from './workspaceApi.js';
@@ -45,7 +45,11 @@ function parseGrant(response: LockMutationResponse): LockGrant {
 }
 
 export class LocksApi {
-  constructor(private readonly http: PlatformHttp) {}
+  readonly #http: PlatformHttpClient;
+
+  constructor(http: PlatformHttpClient) {
+    this.#http = http;
+  }
 
   async acquire(ref: DocumentRef): Promise<LockGrant> {
     const response = await this.mutate(ref, 'acquire', { path: ref.path });
@@ -76,8 +80,8 @@ export class LocksApi {
     body: Record<string, string>,
     generation?: string,
   ): Promise<LockMutationResponse> {
-    const headers = generation ? { [PlatformHeader.LOCK_GENERATION]: generation } : {};
-    const response = await this.http.send(
+    const headers = generation ? { [PlatformProtocolHeader.LOCK_GENERATION]: generation } : {};
+    const response = await this.#http.send(
       'POST',
       `/api/v2/projects/${encodeQueryValue(ref.projectId)}/workspace/locks/${operation}`,
       { kind: 'json', text: JSON.stringify(body) },

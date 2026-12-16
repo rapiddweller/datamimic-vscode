@@ -4,15 +4,16 @@
 
 /**
  * Public entry point of the LSP core module.
- * The stream bridge, reconnect logic, and hosted API stay private.
+ * `LspApi`, document URIs, the stream bridge, and reconnect logic stay private.
  */
 
-export { DocumentUris, LspApi } from './hostedLsp.js';
 export {
-  LspService,
+  createLspService,
   type LspClientHost,
   type LspClientSession,
   type LspPathMapper,
+  type LspService,
+  type LspServiceOptions,
   type LspState,
   type LspStatus,
   type LspTarget,

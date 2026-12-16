@@ -5,10 +5,15 @@
 import { randomUUID } from 'node:crypto';
 import type { Writable } from 'node:stream';
 import WebSocket from 'ws';
-import { PlatformOrigin, type AuthSessionContext } from './platform/identity.js';
-import type { SessionService, StoredSession } from './sessionService.js';
+import {
+  CancellationError,
+  PlatformErrorCode,
+  PlatformException,
+  SessionExpiredException,
+} from './errors.js';
+import { type AuthSessionContext, PlatformOrigin } from './identity.js';
+import type { PlatformSocketHandle, SessionService, StoredSession } from './sessionService.js';
 
-export { PlatformOrigin };
 export const SESSION_COOKIE = 'datamimic_session';
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
@@ -23,27 +28,36 @@ const METHOD_TIMEOUT_MS: Record<HttpMethod, number> = {
 export const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 export const UPLOAD_TIMEOUT_MS = 5 * 60_000;
 
-/** Every header name the client exchanges with the platform. */
-export const PlatformHeader = {
+/** Non-credential protocol headers allowed on domain HTTP requests and responses. */
+export const PlatformProtocolHeader = Object.freeze({
+  ETAG: 'ETag',
+  IF_MATCH: 'If-Match',
+  IF_NONE_MATCH: 'If-None-Match',
+  LOCK_GENERATION: 'X-DATAMIMIC-Lock-Generation',
+  LOG_COMPLETED: 'X-Log-Completed',
+} as const);
+
+export type PlatformProtocolHeaderName =
+  (typeof PlatformProtocolHeader)[keyof typeof PlatformProtocolHeader];
+
+const PROTOCOL_HEADER_SET = new Set<string>(Object.values(PlatformProtocolHeader));
+
+/** Internal header vocabulary including credential and framing headers private to Platform. */
+export const PlatformHeader = Object.freeze({
   ORIGIN: 'Origin',
   AUTHORIZATION: 'Authorization',
   COOKIE: 'Cookie',
   SET_COOKIE: 'Set-Cookie',
   CONTENT_TYPE: 'Content-Type',
-  ETAG: 'ETag',
-  IF_MATCH: 'If-Match',
-  IF_NONE_MATCH: 'If-None-Match',
   CLIENT_BINDING: 'X-DATAMIMIC-Client-Binding',
-  LOCK_GENERATION: 'X-DATAMIMIC-Lock-Generation',
-  LOG_COMPLETED: 'X-Log-Completed',
-} as const;
+  ...PlatformProtocolHeader,
+} as const);
 
 export type PlatformHeaderName = (typeof PlatformHeader)[keyof typeof PlatformHeader];
 
-export type RequestBody =
+export type PlatformRequestBody =
   | { readonly kind: 'empty' }
   | { readonly kind: 'json'; readonly text: string }
-  | { readonly kind: 'form'; readonly fields: Record<string, string> }
   | {
       readonly kind: 'multipart';
       readonly fileName: string;
@@ -51,23 +65,50 @@ export type RequestBody =
       readonly fields?: Record<string, string>;
     };
 
-export const EMPTY_BODY: RequestBody = { kind: 'empty' };
+export type RequestBody =
+  | PlatformRequestBody
+  | { readonly kind: 'form'; readonly fields: Record<string, string> };
 
-/** Error codes the client reacts to. Anything else decodes as UNKNOWN. */
-export enum PlatformErrorCode {
-  AUTH_ORIGIN_FORBIDDEN = 'AUTH_ORIGIN_FORBIDDEN',
-  CONFLICT = 'CONFLICT',
-  TOKEN_NAME_CONFLICT = 'TOKEN_NAME_CONFLICT',
-  NOT_FOUND = 'NOT_FOUND',
-  FILE_ETAG_MISMATCH = 'FILE_ETAG_MISMATCH',
-  FILE_DESTINATION_EXISTS = 'FILE_DESTINATION_EXISTS',
-  FILE_LOCK_REQUIRED = 'FILE_LOCK_REQUIRED',
-  FILE_LOCK_OWNER_MISMATCH = 'FILE_LOCK_OWNER_MISMATCH',
-  FILE_LOCK_OWNED_BY_OTHER = 'FILE_LOCK_OWNED_BY_OTHER',
-  FILE_LOCK_SUPERSEDED = 'FILE_LOCK_SUPERSEDED',
-  LSP_DISABLED = 'LSP_DISABLED',
-  UPLOAD_GENERATE_ALREADY_RUNNING = 'UPLOAD_GENERATE_ALREADY_RUNNING',
-  UNKNOWN = 'UNKNOWN',
+export const EMPTY_BODY: PlatformRequestBody = Object.freeze({ kind: 'empty' });
+
+/** Narrow immutable HTTP response exposed to core domain modules; never exposes Set-Cookie or raw Headers. */
+export interface PlatformHttpResponse {
+  readonly status: number;
+  readonly body: string;
+  header(name: PlatformProtocolHeaderName): string | undefined;
+}
+
+/** Narrow authenticated HTTP client capability for core domain modules. */
+export interface PlatformHttpClient {
+  boundTo(origin: PlatformOrigin): PlatformHttpClient;
+  pinnedTo(origin: PlatformOrigin): PlatformHttpClient;
+  forContext(context: AuthSessionContext): PlatformHttpClient;
+  assertCurrentSession(): void;
+  send(
+    method: HttpMethod,
+    path: string,
+    body?: PlatformRequestBody,
+    headers?: Partial<Record<PlatformProtocolHeaderName, string>>,
+    signal?: AbortSignal,
+  ): Promise<PlatformHttpResponse>;
+  getJson<T = unknown>(path: string, signal?: AbortSignal): Promise<T>;
+  postJson<T = unknown>(path: string, body: unknown, signal?: AbortSignal): Promise<T>;
+  getTo(
+    path: string,
+    output: Writable,
+    keepGoing?: () => boolean,
+  ): Promise<PlatformSessionFence>;
+}
+
+/**
+ * Narrow transport capability passed from composition to feature/domain services.
+ * Exposes neither login/logout session mutations nor raw credentials.
+ */
+export interface PlatformTransport {
+  readonly clientBindingId: string;
+  readonly http: PlatformHttpClient;
+  currentContext(): AuthSessionContext | null;
+  openWebSocket(pathAndQuery: string): PlatformSocketHandle | null;
 }
 
 const KNOWN_ERROR_CODES = new Set<string>(Object.values(PlatformErrorCode));
@@ -83,88 +124,61 @@ interface PlatformErrorBody {
   errors?: PlatformValidationError[];
 }
 
-export class PlatformException extends Error {
-  constructor(
-    public readonly status: number,
-    public readonly code: PlatformErrorCode,
-    public readonly detail: string,
-    message: string = detail,
-  ) {
-    super(message);
-    this.name = 'PlatformException';
-  }
-}
-
-export class SessionExpiredException extends Error {
-  constructor() {
-    super('Your DATAMIMIC session has ended. Sign in again.');
-    this.name = 'SessionExpiredException';
-  }
-}
-
-export class CancellationError extends Error {
-  constructor(message = 'Operation cancelled.') {
-    super(message);
-    this.name = 'CancellationError';
-  }
-}
-
-/** Whether the same platform call can succeed later (network failure or HTTP 5xx). A 4xx answer does not change. */
-export function isTransientError(error: unknown): boolean {
-  if (error instanceof PlatformException) {
-    return error.status >= 500;
-  }
-  if (error instanceof SessionExpiredException || error instanceof CancellationError) {
-    return false;
-  }
-  if (error instanceof Error) {
-    if (error.name === 'AbortError' || error.name === 'TimeoutError') {
-      return true;
-    }
-    const code = (error as NodeJS.ErrnoException).code;
-    if (
-      code &&
-      ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT'].includes(
-        code,
-      )
-    ) {
-      return true;
-    }
-    if (error.name === 'TypeError' && /fetch failed/i.test(error.message)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export class PlatformResponse {
+  readonly #rawHeaders: Headers;
+
   constructor(
     public readonly status: number,
     public readonly body: string,
-    private readonly rawHeaders: Headers,
-  ) {}
+    rawHeaders: Headers,
+  ) {
+    this.#rawHeaders = rawHeaders;
+  }
 
   header(name: PlatformHeaderName): string | undefined {
-    return this.rawHeaders.get(name) ?? undefined;
+    return this.#rawHeaders.get(name) ?? undefined;
   }
 
   headers(name: PlatformHeaderName): string[] {
-    if (name.toLowerCase() === 'set-cookie' && typeof this.rawHeaders.getSetCookie === 'function') {
-      return this.rawHeaders.getSetCookie();
+    if (name.toLowerCase() === 'set-cookie' && typeof this.#rawHeaders.getSetCookie === 'function') {
+      return this.#rawHeaders.getSetCookie();
     }
-    const single = this.rawHeaders.get(name);
+    const single = this.#rawHeaders.get(name);
     return single !== null ? [single] : [];
+  }
+
+  toPublicResponse(): PlatformHttpResponse {
+    const rawHeaders = this.#rawHeaders;
+    return Object.freeze({
+      status: this.status,
+      body: this.body,
+      header(name: PlatformProtocolHeaderName): string | undefined {
+        if (!PROTOCOL_HEADER_SET.has(name)) {
+          return undefined;
+        }
+        return rawHeaders.get(name) ?? undefined;
+      },
+    });
   }
 }
 
-export class PlatformSessionFence {
-  constructor(
-    private readonly sessions: SessionService,
-    private readonly session: StoredSession,
-  ) {}
+/** Publishes a finished download only while the session that fetched it is still current. */
+export interface PlatformSessionFence {
+  publish(action: () => void): void;
+}
+
+class SessionFence implements PlatformSessionFence {
+  readonly #sessions: SessionService;
+  readonly #session: StoredSession;
+
+  constructor(sessions: SessionService, session: StoredSession) {
+    this.#sessions = sessions;
+    this.#session = session;
+    Object.freeze(this);
+  }
 
   publish(action: () => void): void {
-    if (!this.sessions.publishIfCurrent(this.session, action)) {
+    if (!this.#sessions.publishIfCurrent(this.#session, action)) {
       throw new CancellationError('The DATAMIMIC session changed during download.');
     }
   }
@@ -328,46 +342,73 @@ export async function sendPlatformRequest(
   }
 }
 
-/** Authenticated transport of one IDE process: session cookie, platform Origin, and client binding on every request. */
-export class PlatformHttp {
-  constructor(
-    private readonly sessions: SessionService,
-    public readonly clientBindingId: string,
-    private readonly boundOrigin: PlatformOrigin | null = null,
-    private readonly pinnedSession: StoredSession | null = null,
-  ) {}
+function sanitizeProtocolHeaders(
+  headers: Partial<Record<PlatformProtocolHeaderName, string>>,
+): Partial<Record<PlatformProtocolHeaderName, string>> {
+  const clean: Partial<Record<PlatformProtocolHeaderName, string>> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (PROTOCOL_HEADER_SET.has(name) && value !== undefined) {
+      clean[name as PlatformProtocolHeaderName] = value;
+    }
+  }
+  return clean;
+}
 
-  boundTo(origin: PlatformOrigin): PlatformHttp {
-    const session = this.sessions.current();
-    if (!session) {
-      throw new SessionExpiredException();
-    }
-    if (!session.origin.equals(origin)) {
-      throw new Error('The DATAMIMIC session is connected to another platform.');
-    }
-    return new PlatformHttp(this.sessions, this.clientBindingId, origin, null);
+/** Internal authenticated transport of one IDE process. Hidden behind [PlatformHttpClient]. */
+export class PlatformHttp implements PlatformHttpClient {
+  readonly #sessions: SessionService;
+  readonly #clientBindingId: string;
+  readonly #boundOrigin: PlatformOrigin | null;
+  readonly #pinnedSession: StoredSession | null;
+
+  constructor(
+    sessions: SessionService,
+    clientBindingId: string,
+    boundOrigin: PlatformOrigin | null = null,
+    pinnedSession: StoredSession | null = null,
+  ) {
+    this.#sessions = sessions;
+    this.#clientBindingId = clientBindingId;
+    this.#boundOrigin = boundOrigin;
+    this.#pinnedSession = pinnedSession;
+    Object.freeze(this);
   }
 
-  pinnedTo(origin: PlatformOrigin): PlatformHttp {
-    const session = this.sessions.current();
+  get clientBindingId(): string {
+    return this.#clientBindingId;
+  }
+
+  boundTo(origin: PlatformOrigin): PlatformHttpClient {
+    const session = this.#sessions.current();
     if (!session) {
       throw new SessionExpiredException();
     }
     if (!session.origin.equals(origin)) {
       throw new Error('The DATAMIMIC session is connected to another platform.');
     }
-    return new PlatformHttp(this.sessions, this.clientBindingId, origin, session);
+    return new PlatformHttp(this.#sessions, this.#clientBindingId, origin, null);
+  }
+
+  pinnedTo(origin: PlatformOrigin): PlatformHttpClient {
+    const session = this.#sessions.current();
+    if (!session) {
+      throw new SessionExpiredException();
+    }
+    if (!session.origin.equals(origin)) {
+      throw new Error('The DATAMIMIC session is connected to another platform.');
+    }
+    return new PlatformHttp(this.#sessions, this.#clientBindingId, origin, session);
   }
 
   /** Pins transport calls to the authenticated session epoch represented by [context]. */
-  forContext(context: AuthSessionContext): PlatformHttp {
+  forContext(context: AuthSessionContext): PlatformHttpClient {
     context.assertCurrent();
     return this.pinnedTo(context.origin);
   }
 
   assertCurrentSession(): void {
-    const current = this.sessions.current();
-    if (this.pinnedSession && !sessionsEqual(current, this.pinnedSession)) {
+    const current = this.#sessions.current();
+    if (this.#pinnedSession && !sessionsEqual(current, this.#pinnedSession)) {
       throw new SessionExpiredException();
     }
   }
@@ -375,34 +416,35 @@ export class PlatformHttp {
   async send(
     method: HttpMethod,
     path: string,
-    body: RequestBody = EMPTY_BODY,
-    headers: Partial<Record<PlatformHeaderName, string>> = {},
+    body: PlatformRequestBody = EMPTY_BODY,
+    headers: Partial<Record<PlatformProtocolHeaderName, string>> = {},
     signal?: AbortSignal,
-  ): Promise<PlatformResponse> {
-    const session = this.sessions.current();
+  ): Promise<PlatformHttpResponse> {
+    const session = this.#sessions.current();
     if (!session) {
       throw new SessionExpiredException();
     }
-    if (this.pinnedSession && !sessionsEqual(session, this.pinnedSession)) {
+    if (this.#pinnedSession && !sessionsEqual(session, this.#pinnedSession)) {
       throw new SessionExpiredException();
     }
-    if (this.boundOrigin && !session.origin.equals(this.boundOrigin)) {
+    if (this.#boundOrigin && !session.origin.equals(this.#boundOrigin)) {
       throw new Error('The DATAMIMIC session is connected to another platform.');
     }
+    const safeHeaders = sanitizeProtocolHeaders(headers);
     let response = await sendPlatformRequest(
       session.origin,
       method,
       path,
       body,
       {
-        ...headers,
+        ...safeHeaders,
         ...sessionAuthHeaders(session),
-        [PlatformHeader.CLIENT_BINDING]: this.clientBindingId,
+        [PlatformHeader.CLIENT_BINDING]: this.#clientBindingId,
       },
       signal,
     );
     if (response.status === 401) {
-      const refreshed = await this.sessions.refresh(session);
+      const refreshed = await this.#sessions.refresh(session);
       if (refreshed) {
         response = await sendPlatformRequest(
           refreshed.origin,
@@ -410,22 +452,22 @@ export class PlatformHttp {
           path,
           body,
           {
-            ...headers,
+            ...safeHeaders,
             ...sessionAuthHeaders(refreshed),
-            [PlatformHeader.CLIENT_BINDING]: this.clientBindingId,
+            [PlatformHeader.CLIENT_BINDING]: this.#clientBindingId,
           },
           signal,
         );
         if (response.status === 401) {
-          await this.sessions.expire(refreshed);
+          await this.#sessions.expire(refreshed);
           throw new SessionExpiredException();
         }
       } else {
-        await this.sessions.expire(session);
+        await this.#sessions.expire(session);
         throw new SessionExpiredException();
       }
     }
-    return orThrow(response, method, path);
+    return orThrow(response, method, path).toPublicResponse();
   }
 
   async getJson<T = unknown>(path: string, signal?: AbortSignal): Promise<T> {
@@ -445,11 +487,14 @@ export class PlatformHttp {
     output: Writable,
     keepGoing: () => boolean = () => true,
   ): Promise<PlatformSessionFence> {
-    const session = this.sessions.current();
+    const session = this.#sessions.current();
     if (!session) {
       throw new SessionExpiredException();
     }
-    if (this.boundOrigin && !session.origin.equals(this.boundOrigin)) {
+    if (this.#pinnedSession && !sessionsEqual(session, this.#pinnedSession)) {
+      throw new SessionExpiredException();
+    }
+    if (this.#boundOrigin && !session.origin.equals(this.#boundOrigin)) {
       throw new Error('The DATAMIMIC session is connected to another platform.');
     }
 
@@ -462,14 +507,14 @@ export class PlatformHttp {
         headers: {
           [PlatformHeader.ORIGIN]: activeSession.origin.value,
           ...sessionAuthHeaders(activeSession),
-          [PlatformHeader.CLIENT_BINDING]: this.clientBindingId,
+          [PlatformHeader.CLIENT_BINDING]: this.#clientBindingId,
         },
         redirect: 'manual',
         signal: controller.signal,
       });
 
       if (res.status === 401) {
-        const refreshed = await this.sessions.refresh(activeSession);
+        const refreshed = await this.#sessions.refresh(activeSession);
         if (refreshed) {
           activeSession = refreshed;
           res = await fetch(`${activeSession.origin.value}${path}`, {
@@ -477,7 +522,7 @@ export class PlatformHttp {
             headers: {
               [PlatformHeader.ORIGIN]: activeSession.origin.value,
               ...sessionAuthHeaders(activeSession),
-              [PlatformHeader.CLIENT_BINDING]: this.clientBindingId,
+              [PlatformHeader.CLIENT_BINDING]: this.#clientBindingId,
             },
             redirect: 'manual',
             signal: controller.signal,
@@ -486,7 +531,7 @@ export class PlatformHttp {
       }
 
       if (res.status === 401) {
-        await this.sessions.expire(activeSession);
+        await this.#sessions.expire(activeSession);
         throw new SessionExpiredException();
       }
       if (res.status < 200 || res.status > 299) {
@@ -514,7 +559,7 @@ export class PlatformHttp {
           reader.releaseLock();
         }
       }
-      return new PlatformSessionFence(this.sessions, activeSession);
+      return new SessionFence(this.#sessions, activeSession);
     } finally {
       clearTimeout(timer);
     }
@@ -560,24 +605,6 @@ export function sessionsEqual(a: StoredSession | null | undefined, b: StoredSess
     return a.kind === 'oauth' && b.kind === 'oauth' && a.accessToken === b.accessToken;
   }
   return a.sessionId === b.sessionId;
-}
-
-/**
- * Narrow transport construction port for feature adapters.
- * UI adapters must not consume this port.
- */
-export interface PlatformTransportPort {
-  readonly clientBindingId: string;
-  forContext(context: AuthSessionContext): PlatformHttp;
-}
-
-export function createFeatureTransport(http: PlatformHttp): PlatformTransportPort {
-  return {
-    clientBindingId: http.clientBindingId,
-    forContext(context: AuthSessionContext): PlatformHttp {
-      return http.forContext(context);
-    },
-  };
 }
 
 /** Opens a platform WebSocket authenticated with session cookie or OAuth bearer token, exact Origin, and client binding. */

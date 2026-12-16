@@ -170,7 +170,7 @@ export async function newFileFromTemplateCommand(
         },
         () =>
           platform.creationService.execute({
-            request: prepared.request,
+            prepared: prepared.prepared,
             workspace: workspace.workspace,
             auth,
           }),
@@ -338,7 +338,7 @@ async function runFromFileWizard(
         async (_progress, token) => {
           token.onCancellationRequested(() => abort.abort());
           return platform.creationService.execute({
-            request: prepared.request,
+            prepared: prepared.prepared,
             workspace: workspace.workspace,
             auth,
             signal: abort.signal,

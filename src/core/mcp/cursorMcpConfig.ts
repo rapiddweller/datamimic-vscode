@@ -5,7 +5,7 @@
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { safeRmdir, safeUnlink, writeAtomically } from '../fsUtils.js';
+import { safeRmdir, safeUnlink, writeAtomically } from '../platform/index.js';
 import type { McpServerConfig } from './mcpAccess.js';
 
 export const MCP_SERVER_NAME = 'datamimic-platform';

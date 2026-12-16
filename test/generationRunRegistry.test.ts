@@ -3,14 +3,9 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { GenerationApi } from '../src/core/generation/generationApi.js';
-import {
-  GenerationRunRegistry,
-  type GenerationSnapshot,
-  type RunRef,
-  type TaskLog,
-  type TaskObservation,
-} from '../src/core/generation/index.js';
+import type { GenerationApi, TaskLog, TaskObservation } from '../src/core/generation/generationApi.js';
+import { GenerationRunRegistry } from '../src/core/generation/runRegistry.js';
+import type { GenerationSnapshot, RunRef } from '../src/core/generation/index.js';
 import { type AuthSessionContext, PlatformOrigin, createProjectRef } from '../src/core/platform/index.js';
 
 const POLL_MS = 2_000;

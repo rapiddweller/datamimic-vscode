@@ -10,31 +10,20 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { artifactSaveTarget, artifactTarget } from '../src/core/generation/artifactTarget.js';
 import { GenerationApi, isValidArtifactPath } from '../src/core/generation/generationApi.js';
 import { GenerationRun } from '../src/core/generation/generationRun.js';
-import {
-  GenerationRunRegistry,
-  GenerationService,
-  type RunRef,
-  decodeGenerationPanelMessage,
-  decodeOperatePanelMessage,
-  startGeneration,
-} from '../src/core/generation/index.js';
+import { GenerationRunRegistry } from '../src/core/generation/runRegistry.js';
+import { GenerationService } from '../src/core/generation/generationService.js';
+import { type RunRef, decodeGenerationPanelMessage, decodeOperatePanelMessage } from '../src/core/generation/index.js';
+import { startGeneration } from '../src/core/generation/startGeneration.js';
 import { createProjectRef } from '../src/core/platform/index.js';
-import {
-  OPERATE_FORMATS,
-  OperateRequest,
-  operateCommand,
-  operateFormatOf,
-  renderOperateResponse,
-} from '../src/core/generation/operateRequest.js';
-import { PlatformHttp } from '../src/core/platformHttp.js';
-import { SessionService } from '../src/core/sessionService.js';
-import {
-  LocksApi,
-  ProjectFolder,
-  WorkspaceApi,
-  WorkspaceSession,
-} from '../src/core/workspace/index.js';
+import { OPERATE_FORMATS, OperateRequest, operateCommand, operateFormatOf, renderOperateResponse } from '../src/core/generation/operateRequest.js';
+import { PlatformHttp } from '../src/core/platform/platformHttp.js';
+import { SessionService } from '../src/core/platform/sessionService.js';
+import { LocksApi } from '../src/core/workspace/locksApi.js';
+import { ProjectFolder } from '../src/core/workspace/projectFolder.js';
+import { WorkspaceApi } from '../src/core/workspace/workspaceApi.js';
+import { WorkspaceSession } from '../src/core/workspace/workspaceSession.js';
 import { FakePlatform } from './fakePlatform.js';
+import { testTransport } from './testTransport.js';
 
 describe('Generation runs, history, nested artifacts, task comments, and Operate API', () => {
   let platform: FakePlatform;
@@ -226,8 +215,7 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
       folder,
       new WorkspaceApi(http),
       new LocksApi(http),
-      sessions,
-      http.clientBindingId,
+      testTransport(sessions, http.clientBindingId),
       { hasUnsavedEdits: () => false, filesChanged: () => {} },
     );
 
@@ -276,8 +264,7 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
         badFolder,
         new WorkspaceApi(http),
         new LocksApi(http),
-        sessions,
-        http.clientBindingId,
+        testTransport(sessions, http.clientBindingId),
         { hasUnsavedEdits: () => false, filesChanged: () => {} },
       );
       platform.overrideTreePayload = { project_id: 'p-pre', revision: '1', entries: 'broken' };
@@ -385,8 +372,7 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
     await sessions.login(platform.origin, platform.validEmail, platform.validPassword);
     const http = new PlatformHttp(sessions, 'svc-client');
     const service = new GenerationService({
-      http,
-      currentAuthContext: () => sessions.currentContext(),
+      transport: testTransport(sessions, 'svc-client'),
     });
 
     try {

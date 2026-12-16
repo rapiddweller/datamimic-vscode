@@ -6,8 +6,9 @@ import { createHash } from 'node:crypto';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { sleep } from '../src/core/asyncUtils.js';
-import { PlatformOrigin, SESSION_COOKIE } from '../src/core/platformHttp.js';
+import { sleep } from '../src/core/platform/asyncUtils.js';
+import { PlatformOrigin } from '../src/core/platform/identity.js';
+import { SESSION_COOKIE } from '../src/core/platform/platformHttp.js';
 import type { LockProjection, WorkspaceEvent } from '../src/core/workspace/workspaceEvents.js';
 
 export async function waitFor(predicate: () => boolean, timeoutMs = 4_000): Promise<void> {
