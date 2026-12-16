@@ -277,4 +277,26 @@ describe('Creation execution', () => {
     expect(result).toMatchObject({ kind: 'staleContext' });
     expect(h.boundEpochs).toEqual([1]);
   });
+
+  it('does not pull the files when the session changes after the platform created them', async () => {
+    const h = harness(() => {
+      h.signIn(context(2));
+      return { kind: 'succeeded', paths: ['d/ok.xml'] };
+    });
+    const result = await h.svc.execute({
+      prepared: await prepare(h.svc, uploadFlow),
+      workspace: h.workspace,
+      auth: h.auth,
+      pollIntervalMs: 1,
+    });
+    expect(result).toMatchObject({ kind: 'staleContext' });
+    expect(h.calls.pull).toBe(0);
+  });
+
+  it('does not return templates that arrive after the session changed', async () => {
+    const h = harness();
+    const loading = h.svc.loadTemplates(project, h.auth);
+    h.signIn(context(2));
+    await expect(loading).rejects.toThrow(/previous session/);
+  });
 });

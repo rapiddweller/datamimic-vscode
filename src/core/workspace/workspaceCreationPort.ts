@@ -11,7 +11,10 @@ import { type FileTemplate, WorkspaceApi } from './workspaceApi.js';
  * required by `CreationService`. Keeps `WorkspaceApi` and `UploadTaskApi` private to `workspace`.
  */
 export interface WorkspaceCreationPort {
-  /** The same operations, limited to the sign-in of [auth]. They fail after sign-out or a new sign-in. */
+  /**
+   * The same operations, limited to the sign-in of [auth]. A token refresh keeps that sign-in.
+   * The calls fail after sign-out, expiry, or a new sign-in. An ended or older [auth] cannot bind a port.
+   */
   forContext(auth: AuthSessionContext): WorkspaceCreationPort;
   listTemplates(projectId: string): Promise<FileTemplate[]>;
   listRemoteFilePaths(projectId: string): Promise<readonly string[]>;

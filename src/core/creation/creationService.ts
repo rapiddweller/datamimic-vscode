@@ -102,7 +102,9 @@ export class CreationService {
 
   async loadTemplates(project: ProjectRef, auth: AuthSessionContext): Promise<FileTemplate[]> {
     this.#assertAuthCurrent(project, auth);
-    return this.#creationPort.forContext(auth).listTemplates(project.projectId);
+    const templates = await this.#creationPort.forContext(auth).listTemplates(project.projectId);
+    this.#assertAuthCurrent(project, auth);
+    return templates;
   }
 
   async prepare(input: PrepareCreationOptions): Promise<PrepareCreationResult> {
@@ -178,8 +180,13 @@ export class CreationService {
       throw error;
     }
 
+    // Detached on purpose: the platform finishes the upload and live updates sync the files.
     if (platformResult.kind === 'stillRunning') {
       return Object.freeze(platformResult);
+    }
+
+    if (!this.#isAuthValid(input.workspace.project, input.auth)) {
+      return Object.freeze({ kind: 'staleContext', reason: 'Session changed before syncing the created files.' });
     }
 
     const files = await pullCreated(platformResult.paths, input.workspace);
