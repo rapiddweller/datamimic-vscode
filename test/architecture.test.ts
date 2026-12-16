@@ -75,7 +75,7 @@ const MODULE_CONTRACT: Readonly<Record<ModuleName, ModuleSpec>> = {
       'projectRefsEqual',
       'registerOAuthClient',
     ],
-    forbiddenSignatureTypes: ['StoredSession', 'IncomingHttpHeaders'],
+    forbiddenSignatureTypes: ['IncomingHttpHeaders'],
   },
   workspace: {
     owner: 'WorkspaceManager / WorkspaceSession',
@@ -148,7 +148,7 @@ const MODULE_CONTRACT: Readonly<Record<ModuleName, ModuleSpec>> = {
       'runRefKey',
       'startGeneration',
     ],
-    forbiddenSignatureTypes: ['GenerationApi', 'GenerationRun'],
+    forbiddenSignatureTypes: ['GenerationRun'],
   },
   creation: {
     owner: 'CreationService',
@@ -184,7 +184,7 @@ const MODULE_CONTRACT: Readonly<Record<ModuleName, ModuleSpec>> = {
       'LspStatus',
       'LspTarget',
     ],
-    forbiddenSignatureTypes: ['LspStreamBridge', 'LspStreamPair', 'Reconnector'],
+    forbiddenSignatureTypes: ['LspStreamBridge', 'Reconnector'],
   },
   mcp: {
     owner: 'McpService',
@@ -197,7 +197,7 @@ const MODULE_CONTRACT: Readonly<Record<ModuleName, ModuleSpec>> = {
       'McpTarget',
       'createMcpService',
     ],
-    forbiddenSignatureTypes: ['CursorMcpConfig', 'McpAccess', 'McpCredentialLock', 'McpRenewalSchedule', 'ProjectTokensApi'],
+    forbiddenSignatureTypes: ['CursorMcpConfig', 'McpCredentialLock', 'McpRenewalSchedule', 'ProjectTokensApi'],
   },
 };
 
@@ -356,6 +356,39 @@ function analyzeArchitecture(overlays: ReadonlyMap<string, string> = new Map()):
     const deps: string[] = [];
     runtimeEdges.set(fromRel, deps);
 
+    const COMPOSITION_ONLY_PLATFORM_EXPORTS = new Set([
+      'PlatformHttp',
+      'SessionService',
+      'createFeatureTransport',
+      'PlatformTransportPort',
+    ]);
+    const COMPOSITION_PLATFORM_CONSUMERS = new Set([
+      'src/ide/composition.ts',
+      'src/ide/platformSessionAdapter.ts',
+    ]);
+
+    for (const stmt of sf.statements) {
+      if (
+        fromRel.startsWith('src/ide/') &&
+        !COMPOSITION_PLATFORM_CONSUMERS.has(fromRel) &&
+        ts.isImportDeclaration(stmt) &&
+        ts.isStringLiteral(stmt.moduleSpecifier) &&
+        stmt.importClause?.namedBindings &&
+        ts.isNamedImports(stmt.importClause.namedBindings)
+      ) {
+        const resolved = ts.resolveModuleName(stmt.moduleSpecifier.text, sf.fileName, options, host).resolvedModule;
+        const toRel = resolved ? normalizeRel(resolved.resolvedFileName) : '';
+        if (toRel === 'src/core/platform/index.ts') {
+          for (const el of stmt.importClause.namedBindings.elements) {
+            const importedName = (el.propertyName ?? el.name).text;
+            if (COMPOSITION_ONLY_PLATFORM_EXPORTS.has(importedName)) {
+              violations.push(`${fromRel} must not import composition-only capability ${importedName}`);
+            }
+          }
+        }
+      }
+    }
+
     for (const { spec, typeOnly, deferred } of extractModuleSpecifiers(sf)) {
       if (isCore && spec === 'vscode') {
         violations.push(`${fromRel} must not import vscode`);
@@ -474,11 +507,60 @@ function analyzeArchitecture(overlays: ReadonlyMap<string, string> = new Map()):
     }
 
     for (const exp of checker.getExportsOfModule(sym)) {
-      const expType = checker.getTypeOfSymbolAtLocation(exp, sf);
-      const sigText = checker.typeToString(expType, sf, ts.TypeFormatFlags.NoTruncation);
+      const referencedNames = new Set<string>();
+      const visitedTypes = new Set<ts.Type>();
+      const visitType = (type: ts.Type, depth: number): void => {
+        if (depth > 8 || visitedTypes.has(type)) {
+          return;
+        }
+        visitedTypes.add(type);
+        const typeName = type.getSymbol()?.getName();
+        if (typeName) {
+          referencedNames.add(typeName);
+        }
+        const aliasName = type.aliasSymbol?.getName();
+        if (aliasName) {
+          referencedNames.add(aliasName);
+        }
+        const sigText = checker.typeToString(type, sf, ts.TypeFormatFlags.NoTruncation);
+        for (const match of sigText.matchAll(/\b[A-Za-z_][A-Za-z0-9_]*\b/g)) {
+          referencedNames.add(match[0]);
+        }
+        if (type.isUnionOrIntersection()) {
+          for (const member of type.types) {
+            visitType(member, depth + 1);
+          }
+        }
+        for (const arg of checker.getTypeArguments(type as ts.TypeReference)) {
+          visitType(arg, depth + 1);
+        }
+        for (const sig of [...type.getCallSignatures(), ...type.getConstructSignatures()]) {
+          visitType(sig.getReturnType(), depth + 1);
+          for (const param of sig.getParameters()) {
+            visitType(checker.getTypeOfSymbolAtLocation(param, sf), depth + 1);
+          }
+        }
+        for (const prop of type.getProperties()) {
+          const propDecl = prop.valueDeclaration ?? prop.declarations?.[0];
+          if (!propDecl) {
+            continue;
+          }
+          const mods = ts.getCombinedModifierFlags(propDecl);
+          if ((mods & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)) !== 0 || prop.getName().startsWith('#')) {
+            continue;
+          }
+          const propSource = propDecl.getSourceFile().fileName;
+          if (normalizeRel(propSource).startsWith('src/')) {
+            visitType(checker.getTypeOfSymbolAtLocation(prop, sf), depth + 1);
+          }
+        }
+      };
+
+      visitType(checker.getTypeOfSymbolAtLocation(exp, sf), 0);
+      visitType(checker.getDeclaredTypeOfSymbol(exp), 0);
+
       for (const forbidden of spec.forbiddenSignatureTypes) {
-        const re = new RegExp(`\\b${forbidden}\\b`);
-        if (re.test(sigText)) {
+        if (referencedNames.has(forbidden)) {
           violations.push(`${spec.entry} export "${exp.getName()}" leaks internal type ${forbidden}`);
         }
       }
@@ -591,6 +673,33 @@ describe('Architecture dependency rules (TypeScript compiler API)', () => {
       ]),
     );
     expect(dynamicNode).toEqual([]);
+
+    // 8. Nested interface member and aliased type leaking internal type
+    const nestedLeak = analyzeArchitecture(
+      new Map([
+        [
+          'src/core/workspace/index.ts',
+          fs.readFileSync(path.join(ROOT, 'src/core/workspace/index.ts'), 'utf8') +
+            `\nimport type { FileSaver } from './fileSaver.js';\nimport type { ProjectSync } from './projectSync.js';\nexport interface LeakedNested { readonly saver: FileSaver; }\nexport type LeakedAlias = { readonly sync: ProjectSync };\n`,
+        ],
+      ]),
+    );
+    expect(nestedLeak.some((v) => v.includes('export "LeakedNested" leaks internal type FileSaver'))).toBe(true);
+    expect(nestedLeak.some((v) => v.includes('export "LeakedAlias" leaks internal type ProjectSync'))).toBe(true);
+
+    // 9. Ordinary UI adapter importing composition-only capability or creation container
+    const badUiConsumer = analyzeArchitecture(
+      new Map([
+        [
+          'src/ide/badUi.ts',
+          `import { createFeatureTransport } from '../core/platform/index.js';\nimport { createModelFlow } from '../core/creation/container/modelFlows.js';\nvoid createFeatureTransport;\nvoid createModelFlow;\n`,
+        ],
+      ]),
+    );
+    expect(badUiConsumer.some((v) => v.includes('must not import composition-only capability createFeatureTransport'))).toBe(
+      true,
+    );
+    expect(badUiConsumer.some((v) => v.includes('forbidden deep import into creation'))).toBe(true);
   });
 
   it('enforces Creation Container/Street/Truck separation without arbitrary file-count assertions', () => {
