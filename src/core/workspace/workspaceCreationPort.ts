@@ -2,7 +2,7 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import type { PlatformTransport } from '../platform/index.js';
+import type { AuthSessionContext, PlatformHttpClient, PlatformTransport } from '../platform/index.js';
 import { type UploadFileType, type UploadStatus, UploadTaskApi } from './uploadTaskApi.js';
 import { type FileTemplate, WorkspaceApi } from './workspaceApi.js';
 
@@ -11,6 +11,8 @@ import { type FileTemplate, WorkspaceApi } from './workspaceApi.js';
  * required by `CreationService`. Keeps `WorkspaceApi` and `UploadTaskApi` private to `workspace`.
  */
 export interface WorkspaceCreationPort {
+  /** The same operations, limited to the sign-in of [auth]. They fail after sign-out or a new sign-in. */
+  forContext(auth: AuthSessionContext): WorkspaceCreationPort;
   listTemplates(projectId: string): Promise<FileTemplate[]>;
   listRemoteFilePaths(projectId: string): Promise<readonly string[]>;
   createFromTemplate(projectId: string, dir: string, name: string, extension: string): Promise<string>;
@@ -27,10 +29,17 @@ export interface WorkspaceCreationPort {
 }
 
 export function createWorkspaceCreationPort(transport: Pick<PlatformTransport, 'http'>): WorkspaceCreationPort {
-  const workspaceApi = new WorkspaceApi(transport.http);
-  const uploadsApi = new UploadTaskApi(transport.http);
+  return creationPortOver(transport.http);
+}
+
+function creationPortOver(http: PlatformHttpClient): WorkspaceCreationPort {
+  const workspaceApi = new WorkspaceApi(http);
+  const uploadsApi = new UploadTaskApi(http);
 
   return Object.freeze<WorkspaceCreationPort>({
+    forContext(auth: AuthSessionContext): WorkspaceCreationPort {
+      return creationPortOver(http.forContext(auth));
+    },
     listTemplates(projectId: string): Promise<FileTemplate[]> {
       return workspaceApi.templates(projectId);
     },

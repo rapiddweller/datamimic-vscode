@@ -11,7 +11,7 @@ import {
   type CreationFlow,
   type CreationService,
 } from '../src/core/creation/index.js';
-import { CancellationError, createProjectRef, PlatformOrigin } from '../src/core/platform/index.js';
+import { CancellationError, createProjectRef, PlatformOrigin, SessionExpiredException } from '../src/core/platform/index.js';
 import {
   UploadFileType,
   type UploadStatus,
@@ -136,7 +136,12 @@ const uploadFlow: CreationFlow = {
 function harness(uploadStatus: () => UploadStatus = () => ({ kind: 'succeeded', paths: ['d/ok.xml'] })) {
   const calls = { create: 0, upload: 0, pull: 0 };
   let current: ReturnType<typeof context> | null = context(1);
+  const boundEpochs: number[] = [];
   const creationPort: WorkspaceCreationPort = {
+    forContext: (auth) => {
+      boundEpochs.push(auth.epoch);
+      return creationPort;
+    },
     listTemplates: async () => [],
     listRemoteFilePaths: async () => [],
     createFromTemplate: async () => {
@@ -162,7 +167,7 @@ function harness(uploadStatus: () => UploadStatus = () => ({ kind: 'succeeded', 
   const signIn = (next: ReturnType<typeof context> | null) => {
     current = next;
   };
-  return { calls, svc, workspace, auth: context(1), signIn };
+  return { calls, svc, workspace, auth: context(1), signIn, boundEpochs };
 }
 
 async function prepare(svc: CreationService, selected: CreationFlow = flow) {
@@ -256,5 +261,20 @@ describe('Creation execution', () => {
       }),
     ).rejects.toBeInstanceOf(CancellationError);
     expect(cancelled.calls.pull).toBe(0);
+  });
+
+  it('reports a stale session when the user signs in again during an upload', async () => {
+    const h = harness(() => {
+      h.signIn(context(2));
+      throw new SessionExpiredException();
+    });
+    const result = await h.svc.execute({
+      prepared: await prepare(h.svc, uploadFlow),
+      workspace: h.workspace,
+      auth: h.auth,
+      pollIntervalMs: 1,
+    });
+    expect(result).toMatchObject({ kind: 'staleContext' });
+    expect(h.boundEpochs).toEqual([1]);
   });
 });

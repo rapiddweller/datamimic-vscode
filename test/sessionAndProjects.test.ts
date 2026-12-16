@@ -227,6 +227,9 @@ describe('Session, Origin, and Projects API', () => {
     const me = await new AccountApi(http).me();
     expect(me.email).toBe(platform.validEmail);
 
+    const context = sessions.currentContext()!;
+    const pinned = http.forContext(context);
+
     // Expire only the access token -> concurrent requests trigger one refresh rotation
     platform.activeOAuthTokens.clear();
     const [me1, me2] = await Promise.all([new AccountApi(http).me(), new AccountApi(http).me()]);
@@ -241,9 +244,16 @@ describe('Session, Origin, and Projects API', () => {
       expect(refreshedSession.refreshToken).toBeDefined();
     }
 
+    // A token refresh is the same sign-in: contexts and pinned clients stay usable
+    expect(context.isCurrent()).toBe(true);
+    expect(sessions.currentContext()!.epoch).toBe(context.epoch);
+    expect((await new AccountApi(pinned).me()).email).toBe(platform.validEmail);
+
     const revoked = await sessions.logout();
     expect(revoked).toBe(true);
     expect(sessions.current()).toBeNull();
+    expect(context.isCurrent()).toBe(false);
+    await expect(new AccountApi(pinned).me()).rejects.toBeInstanceOf(SessionExpiredException);
     expect(platform.revokedOAuthTokens.size).toBeGreaterThan(0);
   });
 });

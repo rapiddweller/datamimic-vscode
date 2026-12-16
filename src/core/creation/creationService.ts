@@ -102,7 +102,7 @@ export class CreationService {
 
   async loadTemplates(project: ProjectRef, auth: AuthSessionContext): Promise<FileTemplate[]> {
     this.#assertAuthCurrent(project, auth);
-    return this.#creationPort.listTemplates(project.projectId);
+    return this.#creationPort.forContext(auth).listTemplates(project.projectId);
   }
 
   async prepare(input: PrepareCreationOptions): Promise<PrepareCreationResult> {
@@ -125,7 +125,7 @@ export class CreationService {
 
     let existing: string[] = [];
     if (input.checkExisting) {
-      existing = await existingTargets(request, this.#creationPort, { projectId: input.project.projectId });
+      existing = await existingTargets(request, this.#creationPort.forContext(input.auth), { projectId: input.project.projectId });
       if (!this.#isAuthValid(input.project, input.auth)) {
         return Object.freeze({ kind: 'staleContext', reason: 'Session changed while checking existing targets.' });
       }
@@ -162,16 +162,21 @@ export class CreationService {
       return Object.freeze({ kind: 'staleContext', reason: 'Session changed before executing creation.' });
     }
 
-    const platformResult = await createOnPlatform(
-      payload.request,
-      this.#creationPort,
-      input.workspace,
-      {
+    // Every request of this creation, including upload polls, uses the prepared sign-in.
+    const port = this.#creationPort.forContext(input.auth);
+    let platformResult;
+    try {
+      platformResult = await createOnPlatform(payload.request, port, input.workspace, {
         signal: input.signal,
         pollIntervalMs: input.pollIntervalMs,
         deadlineMs: input.deadlineMs,
-      },
-    );
+      });
+    } catch (error) {
+      if (!this.#isAuthValid(input.workspace.project, input.auth)) {
+        return Object.freeze({ kind: 'staleContext', reason: 'Session changed while creating on the platform.' });
+      }
+      throw error;
+    }
 
     if (platformResult.kind === 'stillRunning') {
       return Object.freeze(platformResult);
