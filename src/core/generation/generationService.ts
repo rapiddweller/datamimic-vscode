@@ -3,7 +3,13 @@
 // SPDX-License-Identifier: MIT
 
 import type { Writable } from 'node:stream';
-import type { AuthSessionContext, PlatformHttp, PlatformSessionFence, ProjectRef } from '../platform/index.js';
+import {
+  type AuthSessionContext,
+  type PlatformHttp,
+  type PlatformSessionFence,
+  type ProjectRef,
+  isAuthContextValid,
+} from '../platform/index.js';
 import type { EditorSavePort, SyncIssue, WorkspacePort } from '../workspace/index.js';
 import {
   GenerationApi,
@@ -165,8 +171,7 @@ export class GenerationService {
   }
 
   private assertAuthCurrent(expected: AuthSessionContext): void {
-    const current = this.currentAuthContext();
-    if (!current || current.epoch !== expected.epoch || !current.origin.equals(expected.origin)) {
+    if (!isAuthContextValid(expected, this.currentAuthContext())) {
       throw new Error('This generation run belongs to a previous session. Reopen it after signing in.');
     }
   }

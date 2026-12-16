@@ -2,9 +2,8 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import type { Writable } from 'node:stream';
-import type { AuthSessionContext, PlatformSessionFence, ProjectRef } from '../platform/index.js';
-import type { GenerationApi, TaskArtifact } from './generationApi.js';
+import type { AuthSessionContext, ProjectRef } from '../platform/index.js';
+import type { GenerationApi } from './generationApi.js';
 import { GenerationRun, type GenerationSnapshot } from './generationRun.js';
 
 /** Bound identity for one generation task in a specific project and authenticated session. */
@@ -36,15 +35,6 @@ export interface ObservedGenerationRun {
    */
   subscribe(listener: GenerationSnapshotListener, onEnded?: ObservationEndedListener): () => void;
   refreshNow(): Promise<GenerationSnapshot>;
-  stop(): Promise<void>;
-  /** Temporary forwarding ports retained until ARCH-07 completes artifact/Operate migration. */
-  artifacts(): Promise<TaskArtifact[]>;
-  downloadArtifact(
-    artifactPath: string,
-    output: Writable,
-    keepGoing?: () => boolean,
-  ): Promise<PlatformSessionFence>;
-  downloadArtifacts(output: Writable, keepGoing?: () => boolean): Promise<PlatformSessionFence>;
 }
 
 export interface ObserveRunOptions {
@@ -89,11 +79,6 @@ class RunEntry {
       },
       subscribe: (listener, onEnded) => this.subscribe(listener, onEnded),
       refreshNow: () => this.refreshNow(),
-      stop: () => this.run.stop(),
-      artifacts: () => this.run.artifacts(),
-      downloadArtifact: (artifactPath, output, keepGoing) =>
-        this.run.downloadArtifact(artifactPath, output, keepGoing),
-      downloadArtifacts: (output, keepGoing) => this.run.downloadArtifacts(output, keepGoing),
     };
   }
 
