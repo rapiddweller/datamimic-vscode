@@ -23,7 +23,7 @@ import type { CreationRequest } from './street/creationRequest.js';
 const PREPARED_TOKEN_GUARD = Symbol('PreparedCreationGuard');
 
 /**
- * Opaque capability token representing a validated creation request bound to one project and session.
+ * Opaque single-use token for a validated creation request bound to one project and session.
  * Cannot be forged or mutated outside `CreationService`, keeping `CreationRequest` private to `creation`.
  */
 export class PreparedCreation {
@@ -148,8 +148,10 @@ export class CreationService {
   async execute(input: ExecuteCreationOptions): Promise<ExecuteCreationResult> {
     const payload = this.#preparedPayloads.get(input.prepared);
     if (!payload) {
-      throw new Error('PreparedCreation token was not issued by this CreationService.');
+      throw new Error('PreparedCreation token is already used or was not issued by this CreationService.');
     }
+    // Consume before the first await, so a repeated or concurrent call cannot create the files twice.
+    this.#preparedPayloads.delete(input.prepared);
     if (!projectRefsEqual(payload.project, input.workspace.project)) {
       return Object.freeze({
         kind: 'staleContext',
