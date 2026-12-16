@@ -25,7 +25,7 @@ function stubApi(script: {
   const calls: StubCalls = { observe: [], logs: 0, previews: 0, stop: [] };
   const bound = (origin: PlatformOrigin): GenerationApi =>
     ({
-      boundTo: (next: PlatformOrigin) => bound(next),
+      forContext: (context: AuthSessionContext) => bound(context.origin),
       observe: async (projectId: string, taskId: string) => {
         calls.observe.push({ origin: origin.value, projectId, taskId });
         const result = script.observe(`${origin.value}|${projectId}|${taskId}`);
@@ -340,5 +340,23 @@ describe('GenerationRunRegistry: one observation owner per run', () => {
     expect(registry.activeCount).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
     expect(calls.stop).toEqual([]);
+  });
+
+  it('ends the observation and stops polling when its sign-in ends', async () => {
+    const { api, calls } = stubApi({ observe: () => ({ kind: 'known', status: 'RUNNING' }) });
+    const registry = new GenerationRunRegistry({ api, pollIntervalMs: POLL_MS });
+    let current = true;
+    const runRef = { ...ref(ORIGIN_A, 'p-1', 't-1'), auth: { ...auth(ORIGIN_A, 1), isCurrent: () => current } };
+    let ended = 0;
+    registry.observe(runRef).subscribe(() => {}, () => (ended += 1));
+    await settle();
+    expect(calls.observe).toHaveLength(1);
+
+    current = false;
+    await vi.advanceTimersByTimeAsync(POLL_MS * 3);
+
+    expect(calls.observe).toHaveLength(1);
+    expect(ended).toBe(1);
+    expect(registry.activeCount).toBe(0);
   });
 });

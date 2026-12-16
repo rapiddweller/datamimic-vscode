@@ -136,6 +136,9 @@ class RunEntry {
     if (this.#disposed) {
       return Promise.reject(new Error('The generation observation is closed.'));
     }
+    if (this.#endIfSignInEnded()) {
+      return Promise.reject(new Error('The generation observation is closed.'));
+    }
     if (this.#inFlightRefresh) {
       return this.#inFlightRefresh;
     }
@@ -145,7 +148,7 @@ class RunEntry {
       .refresh()
       .then((rawSnapshot) => {
         const snapshot = Object.freeze(rawSnapshot);
-        if (this.#disposed) {
+        if (this.#disposed || this.#endIfSignInEnded()) {
           return snapshot;
         }
         this.#currentSnapshot = snapshot;
@@ -186,6 +189,16 @@ class RunEntry {
     for (const subscription of remaining) {
       notifyEnded(subscription.onEnded);
     }
+  }
+
+  /** A run belongs to one sign-in. A token refresh keeps it; sign-out, expiry, and a new sign-in end it. */
+  #endIfSignInEnded(): boolean {
+    if (this.ref.auth.isCurrent()) {
+      return false;
+    }
+    this.dispose();
+    this.#onEmpty(this);
+    return true;
   }
 
   #scheduleNextPoll(): void {
@@ -251,7 +264,7 @@ export class GenerationRunRegistry {
       this.#entries.delete(key);
     }
 
-    const boundApi = this.#api.boundTo(ref.auth.origin);
+    const boundApi = this.#api.forContext(ref.auth);
     const run = new GenerationRun(
       boundApi,
       ref.project.projectId,

@@ -119,6 +119,13 @@ export async function startGeneration(input: StartGenerationInput): Promise<Star
   const boundApi = input.api.boundTo(input.auth.origin);
   const startedAt = Date.now();
   const dispatch = await boundApi.dispatch(input.workspace.project.projectId, input.taskType);
+  if (!isAuthContextValid(input.auth, input.currentAuthContext(), input.workspace.project)) {
+    return {
+      kind: 'blocked',
+      issues: [{ kind: 'staleContext', reason: 'The run started, but the session changed before it could be observed.' }],
+      overridable: false,
+    };
+  }
   const ref: RunRef = {
     project: input.workspace.project,
     taskId: dispatch.taskId,

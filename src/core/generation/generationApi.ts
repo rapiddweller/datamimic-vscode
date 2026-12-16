@@ -4,6 +4,7 @@
 
 import type { Writable } from 'node:stream';
 import {
+  type AuthSessionContext,
   type PlatformHttpClient,
   type PlatformOrigin,
   PlatformProtocolHeader,
@@ -349,6 +350,11 @@ export class GenerationApi {
 
   boundTo(origin: PlatformOrigin): GenerationApi {
     return new GenerationApi(this.#http.boundTo(origin));
+  }
+
+  /** Limited to the sign-in of [auth]: requests fail after sign-out, expiry, or a new sign-in. */
+  forContext(auth: AuthSessionContext): GenerationApi {
+    return new GenerationApi(this.#http.forContext(auth));
   }
 
   async dispatch(projectId: string, taskType: TaskType): Promise<DispatchResult> {
