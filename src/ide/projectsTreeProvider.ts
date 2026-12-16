@@ -5,7 +5,7 @@
 import * as vscode from 'vscode';
 import type { PlatformOrigin, PlatformProject } from '../core/platform/index.js';
 import type { ConnectedWorkspace } from '../core/workspace/index.js';
-import type { AuthState } from './platformSessionAdapter.js';
+import type { AuthState } from '../core/platform/index.js';
 
 export interface ProjectsTreeHost {
   readonly authState: AuthState;

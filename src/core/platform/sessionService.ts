@@ -3,32 +3,31 @@
 // SPDX-License-Identifier: MIT
 
 import type WebSocket from 'ws';
-import {
-  EMPTY_BODY,
-  PlatformErrorCode,
-  PlatformException,
-  PlatformHeader,
-  PlatformHttp,
-  PlatformOrigin,
-  SESSION_COOKIE,
-  SessionExpiredException,
-  openPlatformWebSocket,
-  orThrow,
-  sendPlatformRequest,
-  sessionsEqual,
-} from './platformHttp.js';
-import type { AuthSessionContext } from './platform/identity.js';
-import {
-  type OAuthGrant,
-  refreshOAuthGrant,
-  revokeOAuthGrant,
-} from './platform/oauthClient.js';
+import { PlatformErrorCode, PlatformException, SessionExpiredException } from './errors.js';
+import { type AuthSessionContext, PlatformOrigin, type PlatformUser } from './identity.js';
 import {
   expectFiniteNumber,
   expectNonEmptyString,
   expectOptionalNullableString,
   expectRecord,
-} from './platform/jsonDecode.js';
+} from './jsonDecode.js';
+import {
+  type OAuthGrant,
+  refreshOAuthGrant,
+  revokeOAuthGrant,
+} from './oauthClient.js';
+import {
+  EMPTY_BODY,
+  PlatformHeader,
+  type PlatformHttpClient,
+  SESSION_COOKIE,
+  openPlatformWebSocket,
+  orThrow,
+  sendPlatformRequest,
+  sessionsEqual,
+} from './platformHttp.js';
+
+export type { PlatformUser };
 
 export interface CookieSession {
   readonly kind?: 'cookie';
@@ -61,13 +60,6 @@ type SerializedSession =
       clientId: string;
       expiresAt?: number;
     };
-
-export interface PlatformUser {
-  readonly id: number;
-  readonly email: string;
-  readonly first_name?: string | null;
-  readonly last_name?: string | null;
-}
 
 export interface PlatformSocketHandle {
   readonly socket: WebSocket;
@@ -103,47 +95,49 @@ export function extractCookieValue(setCookieHeaders: string[], cookieName: strin
 }
 
 /**
- * Manages the platform browser session used as the IDE credential.
- * The platform keeps the session server-side for DM_BROWSER_SESSION_EXPIRE_SECONDS (30 days by default).
- * Passwords are never stored.
+ * Internal owner of the platform credential session (cookie or OAuth).
+ * Never exported from `src/core/platform/index.ts`.
  */
 export class SessionService {
-  private loaded = false;
-  private cached: StoredSession | null = null;
-  private epoch = 0;
+  readonly #storage: SessionStorage;
+  readonly #onExpired: () => void;
+  #loaded = false;
+  #cached: StoredSession | null = null;
+  #epoch = 0;
+  #refreshInFlight: { target: StoredSession; promise: Promise<StoredSession | null> } | null = null;
 
-  constructor(
-    private readonly storage: SessionStorage,
-    private readonly onExpired: () => void = () => {},
-  ) {}
+  constructor(storage: SessionStorage, onExpired: () => void = () => {}) {
+    this.#storage = storage;
+    this.#onExpired = onExpired;
+  }
 
   /** Loads the stored session from secure storage into memory. */
   async initialize(): Promise<StoredSession | null> {
-    if (this.loaded) {
-      return this.cached;
+    if (this.#loaded) {
+      return this.#cached;
     }
-    const raw = await this.storage.load();
-    this.cached = decodeStoredSession(raw);
-    if (this.cached) {
-      this.epoch += 1;
+    const raw = await this.#storage.load();
+    this.#cached = decodeStoredSession(raw);
+    if (this.#cached) {
+      this.#epoch += 1;
     }
-    this.loaded = true;
-    return this.cached;
+    this.#loaded = true;
+    return this.#cached;
   }
 
   /** Synchronously returns the currently loaded session. Call initialize() once at startup. */
   current(): StoredSession | null {
-    return this.cached;
+    return this.#cached;
   }
 
   /** Returns an opaque authenticated session context bound to the current epoch without exposing credentials. */
   currentContext(): AuthSessionContext | null {
-    const session = this.cached;
+    const session = this.#cached;
     if (!session) {
       return null;
     }
-    const boundEpoch = this.epoch;
-    const isCurrent = (): boolean => this.epoch === boundEpoch && sessionsEqual(this.cached, session);
+    const boundEpoch = this.#epoch;
+    const isCurrent = (): boolean => this.#epoch === boundEpoch && sessionsEqual(this.#cached, session);
     return Object.freeze({
       epoch: boundEpoch,
       origin: session.origin,
@@ -159,31 +153,29 @@ export class SessionService {
     });
   }
 
-  private async store(session: StoredSession | null): Promise<void> {
+  async #store(session: StoredSession | null): Promise<void> {
     const serialized = session ? JSON.stringify(serializeSession(session)) : undefined;
-    await this.storage.save(serialized);
-    this.epoch += 1;
-    this.cached = session;
-    this.loaded = true;
+    await this.#storage.save(serialized);
+    this.#epoch += 1;
+    this.#cached = session;
+    this.#loaded = true;
   }
-
-  private refreshInFlight: { target: StoredSession; promise: Promise<StoredSession | null> } | null = null;
 
   /**
    * Forgets [rejected] only if it is still the current session so an in-flight request
    * with an older session cannot cancel a newer sign-in.
    */
   async expire(rejected: StoredSession): Promise<void> {
-    if (!sessionsEqual(this.cached, rejected)) {
+    if (!sessionsEqual(this.#cached, rejected)) {
       return;
     }
-    await this.store(null);
-    this.onExpired();
+    await this.#store(null);
+    this.#onExpired();
   }
 
   /** Runs [action] only while [expected] is still the active credential. */
   publishIfCurrent(expected: StoredSession, action: () => void): boolean {
-    if (!sessionsEqual(this.cached, expected)) {
+    if (!sessionsEqual(this.#cached, expected)) {
       return false;
     }
     action();
@@ -197,10 +189,10 @@ export class SessionService {
       return null;
     }
     const socket = openPlatformWebSocket(session, clientBindingId, pathAndQuery);
-    return {
+    return Object.freeze({
       socket,
       expire: () => this.expire(session),
-    };
+    });
   }
 
   /** Signs in with email and password. Runs [beforeReplace] after validating the new cookie while current() is still the old session. */
@@ -233,8 +225,8 @@ export class SessionService {
       throw new Error('The platform accepted the sign-in but returned no session.');
     }
 
-    const session: StoredSession = { kind: 'cookie', origin, sessionId };
-    return this.replaceSession(session, beforeReplace);
+    const session: StoredSession = Object.freeze({ kind: 'cookie', origin, sessionId });
+    return this.#replaceSession(session, beforeReplace);
   }
 
   /** Signs in with an OAuth grant obtained via browser authorization. */
@@ -243,56 +235,56 @@ export class SessionService {
     grant: OAuthGrant,
     beforeReplace?: () => Promise<void> | void,
   ): Promise<StoredSession> {
-    const session: StoredSession = {
+    const session: StoredSession = Object.freeze({
       kind: 'oauth',
       origin,
       accessToken: grant.accessToken,
       refreshToken: grant.refreshToken,
       clientId: grant.clientId,
       expiresAt: grant.expiresAt,
-    };
-    return this.replaceSession(session, beforeReplace);
+    });
+    return this.#replaceSession(session, beforeReplace);
   }
 
   /** Rotates an OAuth refresh token once across concurrent 401 responses. */
   async refresh(rejected: StoredSession): Promise<StoredSession | null> {
-    if (this.refreshInFlight && sessionsEqual(this.refreshInFlight.target, rejected)) {
-      return this.refreshInFlight.promise;
+    if (this.#refreshInFlight && sessionsEqual(this.#refreshInFlight.target, rejected)) {
+      return this.#refreshInFlight.promise;
     }
-    if (!sessionsEqual(this.cached, rejected) || rejected.kind !== 'oauth' || !rejected.refreshToken) {
+    if (!sessionsEqual(this.#cached, rejected) || rejected.kind !== 'oauth' || !rejected.refreshToken) {
       return null;
     }
     const refreshToken = rejected.refreshToken;
     const promise = (async (): Promise<StoredSession | null> => {
       try {
         const grant = await refreshOAuthGrant(rejected.origin, rejected.clientId, refreshToken);
-        if (!sessionsEqual(this.cached, rejected)) {
+        if (!sessionsEqual(this.#cached, rejected)) {
           return null;
         }
-        const next: StoredSession = {
+        const next: StoredSession = Object.freeze({
           kind: 'oauth',
           origin: rejected.origin,
           accessToken: grant.accessToken,
           refreshToken: grant.refreshToken ?? refreshToken,
           clientId: rejected.clientId,
           expiresAt: grant.expiresAt,
-        };
-        await this.store(next);
+        });
+        await this.#store(next);
         return next;
       } catch {
         await this.expire(rejected);
         return null;
       } finally {
-        if (this.refreshInFlight?.target === rejected) {
-          this.refreshInFlight = null;
+        if (this.#refreshInFlight?.target === rejected) {
+          this.#refreshInFlight = null;
         }
       }
     })();
-    this.refreshInFlight = { target: rejected, promise };
+    this.#refreshInFlight = { target: rejected, promise };
     return promise;
   }
 
-  private async replaceSession(
+  async #replaceSession(
     session: StoredSession,
     beforeReplace?: () => Promise<void> | void,
   ): Promise<StoredSession> {
@@ -302,13 +294,13 @@ export class SessionService {
         await beforeReplace();
       }
     } catch (error) {
-      await this.revoke(session);
+      await this.#revoke(session);
       throw error;
     }
 
-    await this.store(session);
+    await this.#store(session);
     if (previous) {
-      await this.revoke(previous);
+      await this.#revoke(previous);
     }
     return session;
   }
@@ -319,11 +311,11 @@ export class SessionService {
     if (!session) {
       return true;
     }
-    await this.store(null);
-    return this.revoke(session);
+    await this.#store(null);
+    return this.#revoke(session);
   }
 
-  private async revoke(session: StoredSession): Promise<boolean> {
+  async #revoke(session: StoredSession): Promise<boolean> {
     if (session.kind === 'oauth') {
       const token = session.refreshToken ?? session.accessToken;
       const hint = session.refreshToken ? 'refresh_token' : 'access_token';
@@ -373,39 +365,43 @@ function decodeStoredSession(raw: string | undefined): StoredSession | null {
       if (!parsed.accessToken || !parsed.clientId) {
         return null;
       }
-      return {
+      return Object.freeze({
         kind: 'oauth',
         origin,
         accessToken: parsed.accessToken,
         refreshToken: typeof parsed.refreshToken === 'string' && parsed.refreshToken ? parsed.refreshToken : undefined,
         clientId: parsed.clientId,
         expiresAt: typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt) ? parsed.expiresAt : undefined,
-      };
+      });
     }
     if (!('sessionId' in parsed) || !parsed.sessionId) {
       return null;
     }
-    return {
+    return Object.freeze({
       kind: 'cookie',
       origin,
       sessionId: parsed.sessionId,
-    };
+    });
   } catch {
     return null;
   }
 }
 
 export class AccountApi {
-  constructor(private readonly http: PlatformHttp) {}
+  readonly #http: PlatformHttpClient;
+
+  constructor(http: PlatformHttpClient) {
+    this.#http = http;
+  }
 
   async me(): Promise<PlatformUser> {
-    const raw = await this.http.getJson<unknown>('/api/v2/me');
+    const raw = await this.#http.getJson<unknown>('/api/v2/me');
     const obj = expectRecord(raw, 'account response');
-    return {
+    return Object.freeze({
       id: expectFiniteNumber(obj.id, 'account.id'),
       email: expectNonEmptyString(obj.email, 'account.email'),
       first_name: expectOptionalNullableString(obj.first_name, 'account.first_name'),
       last_name: expectOptionalNullableString(obj.last_name, 'account.last_name'),
-    };
+    });
   }
 }

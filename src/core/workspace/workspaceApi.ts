@@ -3,10 +3,9 @@
 // SPDX-License-Identifier: MIT
 
 import {
-  EMPTY_BODY,
   PlatformException,
-  PlatformHeader,
-  type PlatformHttp,
+  type PlatformHttpClient,
+  PlatformProtocolHeader,
   encodePath,
   encodeQueryValue,
   expectArray,
@@ -27,6 +26,7 @@ export class DocumentRef {
     if (!path.split('/').every(DocumentRef.isValidSegment)) {
       throw new Error(`Invalid project path: ${path}`);
     }
+    Object.freeze(this);
   }
 
   static isValidSegment(segment: string): boolean {
@@ -127,13 +127,17 @@ export interface ProjectAccessInfo {
 }
 
 export class WorkspaceApi {
-  constructor(private readonly http: PlatformHttp) {}
+  readonly #http: PlatformHttpClient;
+
+  constructor(http: PlatformHttpClient) {
+    this.#http = http;
+  }
 
   /** Returns whether the signed-in user has permission to edit files in the project and their role. */
   async access(projectId: string): Promise<ProjectAccessInfo> {
     try {
       const raw = expectRecord(
-        await this.http.getJson<unknown>(`/api/v2/projects/${encodePath(projectId)}/access`),
+        await this.#http.getJson<unknown>(`/api/v2/projects/${encodePath(projectId)}/access`),
         'project access response',
       );
       const role = expectOptionalNullableString(raw.role, 'project access role') ?? null;
@@ -157,7 +161,7 @@ export class WorkspaceApi {
 
   async tree(projectId: string): Promise<WorkspaceTree> {
     const raw = expectRecord(
-      await this.http.getJson<unknown>(`${this.base(projectId)}/tree`),
+      await this.#http.getJson<unknown>(`${this.base(projectId)}/tree`),
       'workspace tree response',
     );
     const returnedProjectId = expectNonEmptyString(raw.project_id, 'workspace tree project_id');
@@ -170,29 +174,29 @@ export class WorkspaceApi {
   }
 
   async read(ref: DocumentRef): Promise<FileContent> {
-    const response = await this.http.send('GET', `${this.base(ref.projectId)}/files/${encodePath(ref.path)}`);
+    const response = await this.#http.send('GET', `${this.base(ref.projectId)}/files/${encodePath(ref.path)}`);
     // The platform returns file content as MIME base64 text.
     const bytes = Buffer.from(response.body.replace(/\s+/g, ''), 'base64');
-    return { bytes, etag: response.header(PlatformHeader.ETAG) };
+    return { bytes, etag: response.header(PlatformProtocolHeader.ETAG) };
   }
 
   async create(ref: DocumentRef, bytes: Uint8Array): Promise<void> {
-    await this.http.send(
+    await this.#http.send(
       'PUT',
       `${this.base(ref.projectId)}/files/${encodePath(ref.path)}`,
       { kind: 'multipart', fileName: ref.name, bytes },
-      { [PlatformHeader.IF_NONE_MATCH]: '*' },
+      { [PlatformProtocolHeader.IF_NONE_MATCH]: '*' },
     );
   }
 
   async templates(projectId: string): Promise<FileTemplate[]> {
-    const response = await this.http.getJson<TemplateListResponse>(`${this.base(projectId)}/templates`);
+    const response = await this.#http.getJson<TemplateListResponse>(`${this.base(projectId)}/templates`);
     return response.templates;
   }
 
   /** Creates a file from a platform template without overwriting an existing one. Returns the chosen project path. */
   async createFromTemplate(projectId: string, dir: string, name: string, extension: string): Promise<string> {
-    const response = await this.http.send(
+    const response = await this.#http.send(
       'POST',
       `${this.base(projectId)}/files/from-template`,
       {
@@ -203,38 +207,38 @@ export class WorkspaceApi {
           file_dir: dir,
         }),
       },
-      { [PlatformHeader.IF_NONE_MATCH]: '*' },
+      { [PlatformProtocolHeader.IF_NONE_MATCH]: '*' },
     );
     const created = JSON.parse(response.body) as CreatedFileResponse;
     return created.path;
   }
 
   async update(ref: DocumentRef, bytes: Uint8Array, etag: string, lockGeneration: string): Promise<void> {
-    await this.http.send(
+    await this.#http.send(
       'PUT',
       `${this.base(ref.projectId)}/files/${encodePath(ref.path)}`,
       { kind: 'multipart', fileName: ref.name, bytes },
       {
-        [PlatformHeader.IF_MATCH]: etag,
-        [PlatformHeader.LOCK_GENERATION]: lockGeneration,
+        [PlatformProtocolHeader.IF_MATCH]: etag,
+        [PlatformProtocolHeader.LOCK_GENERATION]: lockGeneration,
       },
     );
   }
 
   async deleteFile(ref: DocumentRef, etag: string, lockGeneration: string): Promise<void> {
-    await this.http.send(
+    await this.#http.send(
       'DELETE',
       `${this.base(ref.projectId)}/entries/${encodePath(ref.path)}?kind=file`,
-      EMPTY_BODY,
+      undefined,
       {
-        [PlatformHeader.IF_MATCH]: etag,
-        [PlatformHeader.LOCK_GENERATION]: lockGeneration,
+        [PlatformProtocolHeader.IF_MATCH]: etag,
+        [PlatformProtocolHeader.LOCK_GENERATION]: lockGeneration,
       },
     );
   }
 
   async moveFile(from: DocumentRef, to: DocumentRef, etag: string, lockGeneration: string): Promise<void> {
-    await this.http.send(
+    await this.#http.send(
       'POST',
       `${this.base(from.projectId)}/entries/move`,
       {
@@ -246,28 +250,28 @@ export class WorkspaceApi {
         }),
       },
       {
-        [PlatformHeader.IF_MATCH]: etag,
-        [PlatformHeader.LOCK_GENERATION]: lockGeneration,
+        [PlatformProtocolHeader.IF_MATCH]: etag,
+        [PlatformProtocolHeader.LOCK_GENERATION]: lockGeneration,
       },
     );
   }
 
   async createDirectory(ref: DocumentRef): Promise<void> {
-    await this.http.send('PUT', `${this.base(ref.projectId)}/directories/${encodePath(ref.path)}`, {
+    await this.#http.send('PUT', `${this.base(ref.projectId)}/directories/${encodePath(ref.path)}`, {
       kind: 'json',
       text: '{}',
     });
   }
 
   async deleteDirectory(ref: DocumentRef): Promise<void> {
-    await this.http.send(
+    await this.#http.send(
       'DELETE',
       `${this.base(ref.projectId)}/entries/${encodePath(ref.path)}?kind=directory&recursive=true`,
     );
   }
 
   async moveDirectory(from: DocumentRef, to: DocumentRef): Promise<void> {
-    await this.http.send('POST', `${this.base(from.projectId)}/entries/move`, {
+    await this.#http.send('POST', `${this.base(from.projectId)}/entries/move`, {
       kind: 'json',
       text: JSON.stringify({
         source_path: from.path,

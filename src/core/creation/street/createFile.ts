@@ -4,9 +4,8 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { sleep } from '../../asyncUtils.js';
-import { CancellationError, isTransientError } from '../../platform/index.js';
-import type { UploadTaskApi, WorkspaceApi, WorkspacePort } from '../../workspace/index.js';
+import { CancellationError, isTransientError, sleep } from '../../platform/index.js';
+import type { WorkspaceCreationPort, WorkspacePort } from '../../workspace/index.js';
 import type { Field } from '../creationFlow.js';
 import { type CreationRequest, targetPaths } from './creationRequest.js';
 
@@ -31,12 +30,11 @@ export const MAX_EMBEDDED_BYTES = 1 * 1024 * 1024;
 const MAX_POLL_OUTAGES = 5;
 
 /**
- * Executes [request] on the platform. Never writes local files directly; call [pullCreated] afterwards.
+ * Executes [request] on the platform via narrow [creationPort]. Never writes local files directly; call [pullCreated] afterwards.
  */
 export async function createOnPlatform(
   request: CreationRequest,
-  api: WorkspaceApi,
-  uploads: UploadTaskApi,
+  creationPort: WorkspaceCreationPort,
   workspace: Pick<WorkspacePort, 'projectId'>,
   options: { pollIntervalMs?: number; deadlineMs?: number; signal?: AbortSignal } = {},
 ): Promise<PlatformResult> {
@@ -45,7 +43,7 @@ export async function createOnPlatform(
   const signal = options.signal;
 
   if (request.kind === 'fromTemplate') {
-    const createdPath = await api.createFromTemplate(
+    const createdPath = await creationPort.createFromTemplate(
       workspace.projectId,
       request.dir,
       request.name,
@@ -55,7 +53,7 @@ export async function createOnPlatform(
   }
 
   const bytes = fs.readFileSync(request.source);
-  const taskId = await uploads.start(
+  const taskId = await creationPort.startUploadTask(
     workspace.projectId,
     request.type,
     request.dir,
@@ -80,7 +78,7 @@ export async function createOnPlatform(
 
     let status;
     try {
-      status = await uploads.status(workspace.projectId, taskId, signal);
+      status = await creationPort.uploadTaskStatus(workspace.projectId, taskId, signal);
       outages = 0;
     } catch (error) {
       if (error instanceof CancellationError) {
@@ -108,19 +106,20 @@ export async function createOnPlatform(
 }
 
 /**
- * Reads a fresh tree from the platform and returns any existing target files or files inside target folders.
+ * Reads remote file paths from the platform and returns any existing target files or files inside target folders.
  */
 export async function existingTargets(
   request: CreationRequest,
-  api: WorkspaceApi,
+  creationPort: Pick<WorkspaceCreationPort, 'listRemoteFilePaths'>,
   workspace: Pick<WorkspacePort, 'projectId'>,
 ): Promise<string[]> {
-  const tree = await api.tree(workspace.projectId);
-  const targets = targetPaths(request).filter((p) => tree.entry(p)?.kind === 'file');
+  const remoteFilePaths = await creationPort.listRemoteFilePaths(workspace.projectId);
+  const remoteSet = new Set(remoteFilePaths);
+  const targets = targetPaths(request).filter((p) => remoteSet.has(p));
   const folders = request.kind === 'fromUpload' ? request.folders : [];
-  const inFolders = tree.entries
-    .filter((entry) => entry.kind === 'file' && folders.some((folder) => entry.path.startsWith(`${folder}/`)))
-    .map((entry) => entry.path);
+  const inFolders = remoteFilePaths.filter((entryPath) =>
+    folders.some((folder) => entryPath.startsWith(`${folder}/`)),
+  );
   return Array.from(new Set([...targets, ...inFolders]));
 }
 
@@ -182,10 +181,12 @@ export async function pullCreated(paths: readonly string[], workspace: Workspace
     if (error instanceof CancellationError) {
       throw error;
     }
-    return paths.map((p) => ({ path: p, local: null }));
+    return paths.map((p) => Object.freeze({ path: p, local: null }));
   }
-  return paths.map((p) => ({
-    path: p,
-    local: workspace.isFileSynced(p) ? workspace.paths.resolve(p) : null,
-  }));
+  return paths.map((p) =>
+    Object.freeze({
+      path: p,
+      local: workspace.isFileSynced(p) ? workspace.paths.resolve(p) : null,
+    }),
+  );
 }

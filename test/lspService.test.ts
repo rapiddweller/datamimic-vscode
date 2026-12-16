@@ -3,17 +3,11 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import {
-  LspApi,
-  LspService,
-  type LspClientHost,
-  type LspClientSession,
-  type LspPathMapper,
-  type LspTarget,
-} from '../src/core/lsp/index.js';
-import { PlatformHttp } from '../src/core/platformHttp.js';
-import { SessionService } from '../src/core/sessionService.js';
+import { LspService } from '../src/core/lsp/lspService.js';
+import type { LspClientHost, LspClientSession, LspPathMapper, LspTarget } from '../src/core/lsp/index.js';
+import { SessionService } from '../src/core/platform/sessionService.js';
 import { FakePlatform, waitFor } from './fakePlatform.js';
+import { testTransport } from './testTransport.js';
 
 class FakeHost implements LspClientHost {
   starts: LspClientSession[] = [];
@@ -50,13 +44,9 @@ describe('LspService: one owned connection with fencing', () => {
     sessions = new SessionService({ load: () => undefined, save: () => {} });
     await sessions.initialize();
     await sessions.login(platform.origin, platform.validEmail, platform.validPassword);
-    const http = new PlatformHttp(sessions, 'lsp-svc-client');
     host = new FakeHost();
     service = new LspService({
-      api: new LspApi(http),
-      sessions,
-      clientBindingId: http.clientBindingId,
-      currentAuthContext: () => sessions.currentContext(),
+      transport: testTransport(sessions, 'lsp-svc-client'),
       host,
       log: () => {},
       reconnectWaitsMs: [10],

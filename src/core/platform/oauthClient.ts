@@ -3,14 +3,10 @@
 // SPDX-License-Identifier: MIT
 
 import { createHash, randomBytes } from 'node:crypto';
-import {
-  PlatformErrorCode,
-  PlatformException,
-  PlatformOrigin,
-  orThrow,
-  sendPlatformRequest,
-} from '../platformHttp.js';
+import { PlatformErrorCode, PlatformException } from './errors.js';
+import type { PlatformOrigin } from './identity.js';
 import { expectNonEmptyString, expectRecord } from './jsonDecode.js';
+import { orThrow, sendPlatformRequest } from './platformHttp.js';
 
 export const DATAMIMIC_OAUTH_SCOPE = 'datamimic';
 export const NATIVE_CALLBACK_AUTHORITY = 'rapiddweller.datamimic';
@@ -37,7 +33,7 @@ export interface OAuthGrant {
 export function createPkcePair(): PkcePair {
   const verifier = randomBytes(32).toString('base64url');
   const challenge = createHash('sha256').update(verifier, 'ascii').digest('base64url');
-  return { verifier, challenge };
+  return Object.freeze({ verifier, challenge });
 }
 
 export function createOAuthState(): string {
@@ -177,10 +173,10 @@ function parseOAuthTokenResponse(rawBody: string, clientId: string): OAuthGrant 
   const accessToken = expectNonEmptyString(body.access_token, 'access_token');
   const refreshToken = typeof body.refresh_token === 'string' && body.refresh_token ? body.refresh_token : undefined;
   const expiresIn = typeof body.expires_in === 'number' && Number.isFinite(body.expires_in) ? body.expires_in : undefined;
-  return {
+  return Object.freeze({
     accessToken,
     refreshToken,
     clientId,
     expiresAt: expiresIn !== undefined ? Date.now() + expiresIn * 1000 : undefined,
-  };
+  });
 }

@@ -5,8 +5,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { isProcessAlive, writeAtomically } from '../fsUtils.js';
-import { PlatformOrigin, type PlatformProject } from '../platform/index.js';
+import {
+  PlatformOrigin,
+  type PlatformProject,
+  isProcessAlive,
+  writeAtomically,
+} from '../platform/index.js';
 import { DocumentRef } from './workspaceApi.js';
 
 /** Which platform project a folder mirrors. The folder name is only for people; this is the identity. */

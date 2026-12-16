@@ -2,7 +2,7 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import { type PlatformHttp, encodeQueryValue } from '../platform/index.js';
+import { type PlatformHttpClient, encodeQueryValue } from '../platform/index.js';
 
 /** Wire value for the `file_type` multipart field of the upload task API. */
 export enum UploadFileType {
@@ -36,7 +36,11 @@ const RUNNING = 3;
 
 /** Starts and polls background upload tasks that generate DATAMIMIC models or migrate GWA/AMA files. */
 export class UploadTaskApi {
-  constructor(private readonly http: PlatformHttp) {}
+  readonly #http: PlatformHttpClient;
+
+  constructor(http: PlatformHttpClient) {
+    this.#http = http;
+  }
 
   async start(
     projectId: string,
@@ -47,7 +51,7 @@ export class UploadTaskApi {
     customFields: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<string> {
-    const response = await this.http.send(
+    const response = await this.#http.send(
       'POST',
       this.base(projectId),
       {
@@ -71,7 +75,7 @@ export class UploadTaskApi {
   }
 
   async status(projectId: string, taskId: string, signal?: AbortSignal): Promise<UploadStatus> {
-    const envelope = await this.http.getJson<UploadEnvelope>(
+    const envelope = await this.#http.getJson<UploadEnvelope>(
       `${this.base(projectId)}/${encodeQueryValue(taskId)}`,
       signal,
     );

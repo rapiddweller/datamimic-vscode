@@ -2,7 +2,7 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import { AsyncMutex } from '../asyncUtils.js';
+import { AsyncMutex } from '../platform/index.js';
 import {
   type GenerationApi,
   type PreviewContent,

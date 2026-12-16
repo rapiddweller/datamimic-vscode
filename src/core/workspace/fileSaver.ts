@@ -2,13 +2,13 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import { sleep } from '../asyncUtils.js';
 import {
   CancellationError,
   PlatformErrorCode,
   PlatformException,
   SessionExpiredException,
   isTransientError,
+  sleep,
 } from '../platform/index.js';
 import { isLockLoss, type LockService } from './lockService.js';
 import { type FileBases, sha256 } from './projectFolder.js';

@@ -4,7 +4,7 @@
 
 import {
   type AuthSessionContext,
-  type PlatformHttp,
+  type PlatformTransport,
   type ProjectRef,
   encodeQueryValue,
   projectRefsEqual,
@@ -53,8 +53,8 @@ export interface McpServiceOptions {
   readonly warn: (message: string) => void;
 }
 
-export interface CreateMcpServiceOptions extends Omit<McpServiceOptions, 'access'> {
-  readonly http: PlatformHttp;
+export interface CreateMcpServiceOptions extends Omit<McpServiceOptions, 'access' | 'currentAuthContext'> {
+  readonly transport: Pick<PlatformTransport, 'http' | 'currentContext'>;
   readonly productCode: string;
   readonly store: McpCredentialStore;
   readonly lockDir: string;
@@ -62,13 +62,13 @@ export interface CreateMcpServiceOptions extends Omit<McpServiceOptions, 'access
 
 export function createMcpService(options: CreateMcpServiceOptions): McpService {
   const access = new McpAccess(
-    new ProjectTokensApi(options.http),
+    new ProjectTokensApi(options.transport.http),
     options.productCode,
     options.store,
     new McpCredentialLock(options.lockDir),
     options.warn,
   );
-  return new McpService({ ...options, access });
+  return new McpService({ ...options, access, currentAuthContext: () => options.transport.currentContext() });
 }
 
 /**

@@ -3,25 +3,18 @@
 // SPDX-License-Identifier: MIT
 
 import * as vscode from 'vscode';
-import {
-  AccountApi,
-  type AuthSessionContext,
-  type PlatformHttp,
+import type {
+  AuthSessionContext,
+  AuthState,
+  OAuthGrant,
+  PlatformAuthController,
   PlatformOrigin,
-  type PlatformProject,
-  type PlatformUser,
-  ProjectsApi,
-  SessionService,
+  PlatformProject,
+  PlatformUser,
 } from '../core/platform/index.js';
 
-export type AuthState =
-  | { readonly kind: 'unknown' }
-  | { readonly kind: 'signedOut' }
-  | { readonly kind: 'signedIn'; readonly origin: PlatformOrigin; readonly user: PlatformUser };
-
 export interface PlatformSessionAdapterOptions {
-  readonly sessions: SessionService;
-  readonly http: PlatformHttp;
+  readonly auth: PlatformAuthController;
   readonly onBeforeLogin: () => Promise<void>;
   readonly onBeforeLogout: () => Promise<void>;
   readonly onSignedIn: () => Promise<void>;
@@ -33,34 +26,29 @@ export interface PlatformSessionAdapterOptions {
  * Owns neither workspace sync nor feature lifecycles.
  */
 export class PlatformSessionAdapter implements vscode.Disposable {
-  private readonly account: AccountApi;
-  private readonly projects: ProjectsApi;
   private readonly onAuthChangedEmitter = new vscode.EventEmitter<AuthState>();
   public readonly onAuthChanged = this.onAuthChangedEmitter.event;
 
   private currentAuth: AuthState = { kind: 'unknown' };
 
-  constructor(private readonly options: PlatformSessionAdapterOptions) {
-    this.account = new AccountApi(options.http);
-    this.projects = new ProjectsApi(options.http);
-  }
+  constructor(private readonly options: PlatformSessionAdapterOptions) {}
 
   get authState(): AuthState {
     return this.currentAuth;
   }
 
   currentAuthContext(): AuthSessionContext | null {
-    return this.options.sessions.currentContext();
+    return this.options.auth.currentContext();
   }
 
   async initialize(): Promise<void> {
-    const stored = await this.options.sessions.initialize();
+    const stored = await this.options.auth.initialize();
     if (!stored) {
       this.setAuth({ kind: 'signedOut' });
       return;
     }
     try {
-      const user = await this.account.me();
+      const user = await this.options.auth.me();
       this.options.log(`Restored session for ${user.email} on ${stored.origin.value}.`);
       this.setAuth({ kind: 'signedIn', origin: stored.origin, user });
       await this.options.onSignedIn();
@@ -72,20 +60,20 @@ export class PlatformSessionAdapter implements vscode.Disposable {
   }
 
   async signIn(origin: PlatformOrigin, email: string, password: string): Promise<PlatformUser> {
-    await this.options.sessions.login(origin, email, password, this.options.onBeforeLogin);
+    await this.options.auth.login(origin, email, password, this.options.onBeforeLogin);
     return this.finishSignIn(origin);
   }
 
   async signInWithOAuth(
     origin: PlatformOrigin,
-    grant: import('../core/platform/index.js').OAuthGrant,
+    grant: OAuthGrant,
   ): Promise<PlatformUser> {
-    await this.options.sessions.loginWithOAuth(origin, grant, this.options.onBeforeLogin);
+    await this.options.auth.loginWithOAuth(origin, grant, this.options.onBeforeLogin);
     return this.finishSignIn(origin);
   }
 
   private async finishSignIn(origin: PlatformOrigin): Promise<PlatformUser> {
-    const user = await this.account.me();
+    const user = await this.options.auth.me();
     this.options.log(`Signed in as ${user.email} on ${origin.value}.`);
     this.setAuth({ kind: 'signedIn', origin, user });
     await this.options.onSignedIn();
@@ -94,7 +82,7 @@ export class PlatformSessionAdapter implements vscode.Disposable {
 
   async signOut(): Promise<boolean> {
     await this.options.onBeforeLogout();
-    const revoked = await this.options.sessions.logout();
+    const revoked = await this.options.auth.logout();
     this.options.log(revoked ? 'Signed out cleanly.' : 'Signed out locally; server revocation failed.');
     this.setAuth({ kind: 'signedOut' });
     return revoked;
@@ -105,7 +93,7 @@ export class PlatformSessionAdapter implements vscode.Disposable {
   }
 
   async listProjects(): Promise<PlatformProject[]> {
-    return this.projects.list();
+    return this.options.auth.listProjects();
   }
 
   private setAuth(next: AuthState): void {

@@ -4,9 +4,9 @@
 
 import type { Writable } from 'node:stream';
 import {
-  PlatformHeader,
-  type PlatformHttp,
+  type PlatformHttpClient,
   type PlatformOrigin,
+  PlatformProtocolHeader,
   type PlatformSessionFence,
   encodePath,
   encodeQueryValue,
@@ -341,14 +341,18 @@ function decodeOperateResponse(raw: unknown): OperateResponse {
 }
 
 export class GenerationApi {
-  constructor(private readonly http: PlatformHttp) {}
+  readonly #http: PlatformHttpClient;
+
+  constructor(http: PlatformHttpClient) {
+    this.#http = http;
+  }
 
   boundTo(origin: PlatformOrigin): GenerationApi {
-    return new GenerationApi(this.http.boundTo(origin));
+    return new GenerationApi(this.#http.boundTo(origin));
   }
 
   async dispatch(projectId: string, taskType: TaskType): Promise<DispatchResult> {
-    const raw = await this.http.postJson<unknown>(`${this.base(projectId)}/generate`, {
+    const raw = await this.#http.postJson<unknown>(`${this.base(projectId)}/generate`, {
       timeout: DISPATCH_WAIT_SECONDS,
       task_type: taskType,
     });
@@ -363,7 +367,7 @@ export class GenerationApi {
   }
 
   async observe(projectId: string, taskId: string): Promise<TaskObservation> {
-    const raw = await this.http.postJson<unknown>(`${this.base(projectId)}/tasks/search`, {
+    const raw = await this.#http.postJson<unknown>(`${this.base(projectId)}/tasks/search`, {
       filters: { task_id: taskId },
       pagination: { page: 1, per_page: 1 },
     });
@@ -382,7 +386,7 @@ export class GenerationApi {
   }
 
   async history(projectId: string, page: number): Promise<GenerationTaskPage> {
-    const raw = await this.http.postJson<unknown>(`${this.base(projectId)}/tasks/search`, {
+    const raw = await this.#http.postJson<unknown>(`${this.base(projectId)}/tasks/search`, {
       filters: { routing_keys: [...GENERATION_ROUTING_KEYS] },
       pagination: { page, per_page: HISTORY_PAGE_SIZE },
       sorting: { sort_by: 'id', sort_order: 'desc' },
@@ -422,7 +426,7 @@ export class GenerationApi {
   }
 
   async updateComment(projectId: string, taskId: string, comment: string): Promise<TaskComment> {
-    const response = await this.http.send(
+    const response = await this.#http.send(
       'PUT',
       `${this.base(projectId)}/tasks/${encodeQueryValue(taskId)}/comment`,
       { kind: 'json', text: JSON.stringify({ comment: comment.trim() }) },
@@ -442,22 +446,22 @@ export class GenerationApi {
   }
 
   async logs(projectId: string, taskId: string): Promise<TaskLog> {
-    const response = await this.http.send(
+    const response = await this.#http.send(
       'GET',
       `${this.base(projectId)}/tasks/${encodeQueryValue(taskId)}/logs?encode=false`,
     );
     return {
       content: response.body,
-      completed: response.header(PlatformHeader.LOG_COMPLETED)?.toLowerCase() === 'true',
+      completed: response.header(PlatformProtocolHeader.LOG_COMPLETED)?.toLowerCase() === 'true',
     };
   }
 
   async stop(taskId: string): Promise<void> {
-    await this.http.send('POST', `/api/v2/tasks/${encodeQueryValue(taskId)}/cancel`);
+    await this.#http.send('POST', `/api/v2/tasks/${encodeQueryValue(taskId)}/cancel`);
   }
 
   async previews(projectId: string, taskId: string): Promise<PreviewContent[]> {
-    const raw = await this.http.getJson<unknown>(
+    const raw = await this.#http.getJson<unknown>(
       `${this.base(projectId)}/task/${encodeQueryValue(taskId)}/preview`,
     );
     const response = expectRecord(raw, 'task preview response');
@@ -466,7 +470,7 @@ export class GenerationApi {
   }
 
   async artifacts(projectId: string, taskId: string): Promise<TaskArtifact[]> {
-    const raw = await this.http.getJson<unknown>(
+    const raw = await this.#http.getJson<unknown>(
       `${this.base(projectId)}/tasks/${encodeQueryValue(taskId)}/artifacts/metadata`,
     );
     const response = expectRecord(raw, 'artifact metadata response');
@@ -483,7 +487,7 @@ export class GenerationApi {
   }
 
   async operate(projectId: string, taskId: string, body: string): Promise<OperateResponse> {
-    const raw = await this.http.postJson<unknown>(
+    const raw = await this.#http.postJson<unknown>(
       `${this.base(projectId)}/tasks/${encodeQueryValue(taskId)}/artifacts/operate`,
       body,
     );
@@ -500,7 +504,7 @@ export class GenerationApi {
     if (!isValidArtifactPath(artifactPath)) {
       throw new Error('The platform returned an invalid artifact path.');
     }
-    return this.http.getTo(
+    return this.#http.getTo(
       `${this.base(projectId)}/tasks/${encodeQueryValue(taskId)}/artifacts/${encodePath(artifactPath)}/download`,
       output,
       keepGoing,
@@ -513,7 +517,7 @@ export class GenerationApi {
     output: Writable,
     keepGoing: () => boolean = () => true,
   ): Promise<PlatformSessionFence> {
-    return this.http.getTo(
+    return this.#http.getTo(
       `${this.base(projectId)}/tasks/${encodeQueryValue(taskId)}/artifacts/download`,
       output,
       keepGoing,

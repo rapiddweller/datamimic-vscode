@@ -27,37 +27,42 @@ interface ModuleSpec {
  */
 const MODULE_CONTRACT: Readonly<Record<ModuleName, ModuleSpec>> = {
   platform: {
-    owner: 'SessionService / PlatformSessionAdapter',
+    owner: 'createPlatformRuntime',
     entry: 'src/core/platform/index.ts',
     allowedDependencies: [],
     publicExports: [
-      'AccountApi',
+      'AsyncMutex',
       'AuthSessionContext',
+      'AuthState',
       'CancellationError',
-      'EMPTY_BODY',
+      'CreatePlatformRuntimeOptions',
+      'HttpMethod',
       'NATIVE_CALLBACK_AUTHORITY',
       'NATIVE_CALLBACK_PATH',
       'OAuthGrant',
+      'PlatformAuthController',
       'PlatformErrorCode',
       'PlatformException',
-      'PlatformHeader',
-      'PlatformHttp',
+      'PlatformHttpClient',
+      'PlatformHttpResponse',
       'PlatformOrigin',
       'PlatformProject',
+      'PlatformProtocolHeader',
+      'PlatformProtocolHeaderName',
+      'PlatformRequestBody',
+      'PlatformRuntime',
       'PlatformSessionFence',
       'PlatformSocketHandle',
-      'PlatformTransportPort',
+      'PlatformTransport',
       'PlatformUser',
       'ProjectRef',
-      'ProjectsApi',
       'SessionExpiredException',
-      'SessionService',
       'SessionStorage',
       'buildNativeOAuthRedirectUri',
       'buildOAuthAuthorizationUrl',
-      'createFeatureTransport',
       'createOAuthState',
       'createPkcePair',
+      'createPlatformRuntime',
       'createProjectRef',
       'encodePath',
       'encodeQueryValue',
@@ -69,13 +74,18 @@ const MODULE_CONTRACT: Readonly<Record<ModuleName, ModuleSpec>> = {
       'expectRecord',
       'expectString',
       'isAuthContextValid',
+      'isProcessAlive',
       'isTransientError',
       'parsePlatformInstant',
       'parseProjectId',
       'projectRefsEqual',
       'registerOAuthClient',
+      'safeRmdir',
+      'safeUnlink',
+      'sleep',
+      'writeAtomically',
     ],
-    forbiddenSignatureTypes: ['IncomingHttpHeaders'],
+    forbiddenSignatureTypes: ['IncomingHttpHeaders', 'SessionService', 'StoredSession', 'PlatformHttp', 'AccountApi', 'ProjectsApi'],
   },
   workspace: {
     owner: 'WorkspaceManager / WorkspaceSession',
@@ -83,43 +93,52 @@ const MODULE_CONTRACT: Readonly<Record<ModuleName, ModuleSpec>> = {
     allowedDependencies: ['platform'],
     publicExports: [
       'ConnectedWorkspace',
+      'CreateWorkspaceManagerOptions',
       'DetectedProjectFolder',
       'DocumentRef',
       'EditorSavePort',
+      'FileEvent',
       'FileNotice',
+      'FileResolution',
+      'FileState',
       'FileTemplate',
+      'FlushOptions',
+      'FlushResult',
       'FolderIdentity',
       'FolderInUseError',
+      'LocalEditor',
       'LockProjection',
-      'LocksApi',
       'OwnerRelation',
-      'ProjectFolder',
+      'PreparedProjectFolder',
       'StreamState',
       'SyncIssue',
       'SyncedFileRef',
       'UploadFailure',
       'UploadFileType',
-      'UploadTaskApi',
-      'WorkspaceApi',
+      'UploadStatus',
+      'WorkspaceCreationPort',
       'WorkspaceManager',
+      'WorkspacePathMapper',
       'WorkspacePort',
-      'WorkspaceSession',
       'WorkspaceState',
       'WorkspaceUpdate',
+      'createWorkspaceCreationPort',
+      'createWorkspaceManager',
       'parseProjectPath',
     ],
-    forbiddenSignatureTypes: ['FileBases', 'FileSaver', 'LockService', 'ProjectSync', 'WorkspaceEventStream'],
+    forbiddenSignatureTypes: ['FileBases', 'FileSaver', 'LockService', 'ProjectSync', 'WorkspaceEventStream', 'WorkspaceSession', 'ProjectFolder', 'WorkspaceApi', 'LocksApi', 'UploadTaskApi'],
   },
   generation: {
     owner: 'GenerationService / GenerationRunRegistry',
     entry: 'src/core/generation/index.ts',
     allowedDependencies: ['platform', 'workspace'],
     publicExports: [
+      'CreateGenerationServiceOptions',
       'EMPTY_COMMENT',
       'GenerationPanelMessage',
-      'GenerationRunRegistry',
       'GenerationService',
       'GenerationSnapshot',
+      'GenerationStartOptions',
       'GenerationTask',
       'MAX_COMMENT_LENGTH',
       'OPERATE_FORMATS',
@@ -130,40 +149,43 @@ const MODULE_CONTRACT: Readonly<Record<ModuleName, ModuleSpec>> = {
       'TASK_TYPES',
       'TaskArtifact',
       'TaskComment',
-      'TaskLog',
-      'TaskObservation',
       'TaskStatus',
       'TaskType',
       'artifactSaveTarget',
       'artifactTarget',
+      'createGenerationService',
       'decodeGenerationPanelMessage',
       'decodeOperatePanelMessage',
       'describeSyncIssues',
       'isSucceededStatus',
       'isTerminalStatus',
-      'isValidArtifactPath',
       'operateCommand',
       'operateFormatOf',
       'renderOperateResponse',
       'runRefKey',
-      'startGeneration',
     ],
-    forbiddenSignatureTypes: ['GenerationRun'],
+    forbiddenSignatureTypes: ['GenerationRun', 'GenerationRunRegistry', 'GenerationApi'],
   },
   creation: {
     owner: 'CreationService',
     entry: 'src/core/creation/index.ts',
     allowedDependencies: ['platform', 'workspace'],
     publicExports: [
+      'CreateCreationServiceOptions',
       'CreatedFile',
       'CreationFlow',
       'CreationService',
       'CreationSubmission',
+      'ExecuteCreationOptions',
+      'ExecuteCreationResult',
       'Field',
+      'PrepareCreationOptions',
+      'PrepareCreationResult',
+      'PreparedCreation',
       'UploadFailedError',
+      'createCreationService',
       'decodeCreationPanelMessage',
       'describeCreationFlow',
-      'embeddedProblem',
       'sourceProblem',
       'validateCreationSubmission',
     ],
@@ -174,17 +196,17 @@ const MODULE_CONTRACT: Readonly<Record<ModuleName, ModuleSpec>> = {
     entry: 'src/core/lsp/index.ts',
     allowedDependencies: ['platform', 'workspace'],
     publicExports: [
-      'DocumentUris',
-      'LspApi',
       'LspClientHost',
       'LspClientSession',
       'LspPathMapper',
       'LspService',
+      'LspServiceOptions',
       'LspState',
       'LspStatus',
       'LspTarget',
+      'createLspService',
     ],
-    forbiddenSignatureTypes: ['LspStreamBridge', 'Reconnector'],
+    forbiddenSignatureTypes: ['LspStreamBridge', 'Reconnector', 'LspApi'],
   },
   mcp: {
     owner: 'McpService',
@@ -201,11 +223,6 @@ const MODULE_CONTRACT: Readonly<Record<ModuleName, ModuleSpec>> = {
   },
 };
 
-const SHARED_CORE_UTILS = new Set([
-  'src/core/asyncUtils.ts',
-  'src/core/fsUtils.ts',
-]);
-
 function normalizeRel(filePath: string): string {
   return path.relative(ROOT, path.resolve(filePath)).replace(/\\/g, '/');
 }
@@ -214,19 +231,7 @@ function ownerModuleOf(relPath: string): ModuleName | null {
   if (!relPath.startsWith('src/core/')) {
     return null;
   }
-  if (SHARED_CORE_UTILS.has(relPath)) {
-    return null;
-  }
   const rest = relPath.slice('src/core/'.length);
-  if (
-    rest.startsWith('platform/') ||
-    rest === 'platformHttp.ts' ||
-    rest === 'platformTime.ts' ||
-    rest === 'projectsApi.ts' ||
-    rest === 'sessionService.ts'
-  ) {
-    return 'platform';
-  }
   const slash = rest.indexOf('/');
   if (slash < 0) {
     return null;
@@ -340,6 +345,43 @@ function createProgramWithOverlays(overlays: ReadonlyMap<string, string> = new M
   return { program, options: parsed.options, host };
 }
 
+const COMPOSITION_ROOT = 'src/ide/composition.ts';
+
+/** True when [sf] can reach createPlatformRuntime: by name, through a namespace, or with import(). */
+function usesPlatformRuntimeFactory(sf: ts.SourceFile, options: ts.CompilerOptions, host: ts.CompilerHost): boolean {
+  const fromRel = normalizeRel(sf.fileName);
+  const isFactorySource = (spec: ts.Expression): boolean => {
+    if (!ts.isStringLiteralLike(spec)) {
+      return false;
+    }
+    const resolved = ts.resolveModuleName(spec.text, sf.fileName, options, host).resolvedModule;
+    const toRel = resolved ? normalizeRel(resolved.resolvedFileName) : '';
+    // The platform entry point is the one permitted re-export of runtime.ts.
+    return (
+      toRel === 'src/core/platform/index.ts' ||
+      (toRel === 'src/core/platform/runtime.ts' && fromRel !== 'src/core/platform/index.ts')
+    );
+  };
+  const isFactory = (el: ts.ImportSpecifier | ts.ExportSpecifier): boolean =>
+    (el.propertyName ?? el.name).text === 'createPlatformRuntime';
+
+  const visit = (node: ts.Node): boolean => {
+    if (ts.isImportDeclaration(node) && isFactorySource(node.moduleSpecifier)) {
+      const bindings = node.importClause?.namedBindings;
+      return !!bindings && (ts.isNamespaceImport(bindings) || bindings.elements.some(isFactory));
+    }
+    if (ts.isExportDeclaration(node) && node.moduleSpecifier && isFactorySource(node.moduleSpecifier)) {
+      const clause = node.exportClause;
+      return !clause || !ts.isNamedExports(clause) || clause.elements.some(isFactory);
+    }
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments.length > 0) {
+      return isFactorySource(node.arguments[0]);
+    }
+    return ts.forEachChild(node, visit) ?? false;
+  };
+  return visit(sf) === true;
+}
+
 function analyzeArchitecture(overlays: ReadonlyMap<string, string> = new Map()): string[] {
   const { program, options, host } = createProgramWithOverlays(overlays);
   const checker = program.getTypeChecker();
@@ -356,37 +398,8 @@ function analyzeArchitecture(overlays: ReadonlyMap<string, string> = new Map()):
     const deps: string[] = [];
     runtimeEdges.set(fromRel, deps);
 
-    const COMPOSITION_ONLY_PLATFORM_EXPORTS = new Set([
-      'PlatformHttp',
-      'SessionService',
-      'createFeatureTransport',
-      'PlatformTransportPort',
-    ]);
-    const COMPOSITION_PLATFORM_CONSUMERS = new Set([
-      'src/ide/composition.ts',
-      'src/ide/platformSessionAdapter.ts',
-    ]);
-
-    for (const stmt of sf.statements) {
-      if (
-        fromRel.startsWith('src/ide/') &&
-        !COMPOSITION_PLATFORM_CONSUMERS.has(fromRel) &&
-        ts.isImportDeclaration(stmt) &&
-        ts.isStringLiteral(stmt.moduleSpecifier) &&
-        stmt.importClause?.namedBindings &&
-        ts.isNamedImports(stmt.importClause.namedBindings)
-      ) {
-        const resolved = ts.resolveModuleName(stmt.moduleSpecifier.text, sf.fileName, options, host).resolvedModule;
-        const toRel = resolved ? normalizeRel(resolved.resolvedFileName) : '';
-        if (toRel === 'src/core/platform/index.ts') {
-          for (const el of stmt.importClause.namedBindings.elements) {
-            const importedName = (el.propertyName ?? el.name).text;
-            if (COMPOSITION_ONLY_PLATFORM_EXPORTS.has(importedName)) {
-              violations.push(`${fromRel} must not import composition-only capability ${importedName}`);
-            }
-          }
-        }
-      }
+    if (fromRel !== COMPOSITION_ROOT && usesPlatformRuntimeFactory(sf, options, host)) {
+      violations.push(`${fromRel} must not import composition-only capability createPlatformRuntime`);
     }
 
     for (const { spec, typeOnly, deferred } of extractModuleSpecifiers(sf)) {
@@ -506,11 +519,22 @@ function analyzeArchitecture(overlays: ReadonlyMap<string, string> = new Map()):
       );
     }
 
+    for (const stmt of sf.statements) {
+      if (!ts.isExportDeclaration(stmt) || stmt.isTypeOnly || !stmt.exportClause || !ts.isNamedExports(stmt.exportClause)) {
+        continue;
+      }
+      for (const el of stmt.exportClause.elements) {
+        if (!el.isTypeOnly && /^[A-Z].*(Service|Manager|Api|Registry|Session)$/.test(el.name.text)) {
+          violations.push(`${spec.entry} must export "${el.name.text}" as a type and construct it in a factory`);
+        }
+      }
+    }
+
     for (const exp of checker.getExportsOfModule(sym)) {
       const referencedNames = new Set<string>();
       const visitedTypes = new Set<ts.Type>();
-      const visitType = (type: ts.Type, depth: number): void => {
-        if (depth > 8 || visitedTypes.has(type)) {
+      const visitType = (type: ts.Type): void => {
+        if (visitedTypes.has(type)) {
           return;
         }
         visitedTypes.add(type);
@@ -528,16 +552,16 @@ function analyzeArchitecture(overlays: ReadonlyMap<string, string> = new Map()):
         }
         if (type.isUnionOrIntersection()) {
           for (const member of type.types) {
-            visitType(member, depth + 1);
+            visitType(member);
           }
         }
         for (const arg of checker.getTypeArguments(type as ts.TypeReference)) {
-          visitType(arg, depth + 1);
+          visitType(arg);
         }
         for (const sig of [...type.getCallSignatures(), ...type.getConstructSignatures()]) {
-          visitType(sig.getReturnType(), depth + 1);
+          visitType(sig.getReturnType());
           for (const param of sig.getParameters()) {
-            visitType(checker.getTypeOfSymbolAtLocation(param, sf), depth + 1);
+            visitType(checker.getTypeOfSymbolAtLocation(param, sf));
           }
         }
         for (const prop of type.getProperties()) {
@@ -551,13 +575,13 @@ function analyzeArchitecture(overlays: ReadonlyMap<string, string> = new Map()):
           }
           const propSource = propDecl.getSourceFile().fileName;
           if (normalizeRel(propSource).startsWith('src/')) {
-            visitType(checker.getTypeOfSymbolAtLocation(prop, sf), depth + 1);
+            visitType(checker.getTypeOfSymbolAtLocation(prop, sf));
           }
         }
       };
 
-      visitType(checker.getTypeOfSymbolAtLocation(exp, sf), 0);
-      visitType(checker.getDeclaredTypeOfSymbol(exp), 0);
+      visitType(checker.getTypeOfSymbolAtLocation(exp, sf));
+      visitType(checker.getDeclaredTypeOfSymbol(exp));
 
       for (const forbidden of spec.forbiddenSignatureTypes) {
         if (referencedNames.has(forbidden)) {
@@ -644,13 +668,13 @@ describe('Architecture dependency rules (TypeScript compiler API)', () => {
     const dynamicVscode = analyzeArchitecture(
       new Map([
         [
-          'src/core/asyncUtils.ts',
-          fs.readFileSync(path.join(ROOT, 'src/core/asyncUtils.ts'), 'utf8') +
+          'src/core/platform/asyncUtils.ts',
+          fs.readFileSync(path.join(ROOT, 'src/core/platform/asyncUtils.ts'), 'utf8') +
             `\nexport function loadEditorForProbe() { return import('vscode'); }\n`,
         ],
       ]),
     );
-    expect(dynamicVscode.some((v) => v.includes('src/core/asyncUtils.ts must not import vscode'))).toBe(true);
+    expect(dynamicVscode.some((v) => v.includes('src/core/platform/asyncUtils.ts must not import vscode'))).toBe(true);
 
     const dynamicIde = analyzeArchitecture(
       new Map([
@@ -666,8 +690,8 @@ describe('Architecture dependency rules (TypeScript compiler API)', () => {
     const dynamicNode = analyzeArchitecture(
       new Map([
         [
-          'src/core/asyncUtils.ts',
-          fs.readFileSync(path.join(ROOT, 'src/core/asyncUtils.ts'), 'utf8') +
+          'src/core/platform/asyncUtils.ts',
+          fs.readFileSync(path.join(ROOT, 'src/core/platform/asyncUtils.ts'), 'utf8') +
             `\nexport function loadFsForProbe() { return import('node:fs'); }\n`,
         ],
       ]),
@@ -687,20 +711,44 @@ describe('Architecture dependency rules (TypeScript compiler API)', () => {
     expect(nestedLeak.some((v) => v.includes('export "LeakedNested" leaks internal type FileSaver'))).toBe(true);
     expect(nestedLeak.some((v) => v.includes('export "LeakedAlias" leaks internal type ProjectSync'))).toBe(true);
 
+    // Core modules and namespace or dynamic imports cannot reach the composition-only factory either
+    for (const source of [
+      `import { createPlatformRuntime } from '../platform/index.js';\nvoid createPlatformRuntime;\n`,
+      `import * as platform from '../platform/index.js';\nvoid platform;\n`,
+      `export function load() { return import('../platform/index.js'); }\n`,
+    ]) {
+      const found = analyzeArchitecture(new Map([['src/core/workspace/badRuntime.ts', source]]));
+      expect(found.some((v) => v.includes('composition-only capability createPlatformRuntime'))).toBe(true);
+    }
+
+    // An internal type stays visible to the check at any nesting depth
+    const deep = 'abcdefghijkl'.split('').reduceRight((inner, key) => `{ ${key}: ${inner} }`, 'FileSaver');
+    const deepLeak = analyzeArchitecture(
+      new Map([
+        [
+          'src/core/workspace/index.ts',
+          fs.readFileSync(path.join(ROOT, 'src/core/workspace/index.ts'), 'utf8') +
+            `\nimport type { FileSaver } from './fileSaver.js';\nexport type DeepLeak = ${deep};\n`,
+        ],
+      ]),
+    );
+    expect(deepLeak.some((v) => v.includes('export "DeepLeak" leaks internal type FileSaver'))).toBe(true);
+
     // 9. Ordinary UI adapter importing composition-only capability or creation container
     const badUiConsumer = analyzeArchitecture(
       new Map([
         [
           'src/ide/badUi.ts',
-          `import { createFeatureTransport } from '../core/platform/index.js';\nimport { createModelFlow } from '../core/creation/container/modelFlows.js';\nvoid createFeatureTransport;\nvoid createModelFlow;\n`,
+          `import { createPlatformRuntime } from '../core/platform/index.js';\nimport { createModelFlow } from '../core/creation/container/modelFlows.js';\nvoid createPlatformRuntime;\nvoid createModelFlow;\n`,
         ],
       ]),
     );
-    expect(badUiConsumer.some((v) => v.includes('must not import composition-only capability createFeatureTransport'))).toBe(
+    expect(badUiConsumer.some((v) => v.includes('must not import composition-only capability createPlatformRuntime'))).toBe(
       true,
     );
     expect(badUiConsumer.some((v) => v.includes('forbidden deep import into creation'))).toBe(true);
-  });
+    // Each fixture builds a new TypeScript program.
+  }, 90_000);
 
   it('enforces Creation Container/Street/Truck separation without arbitrary file-count assertions', () => {
     const containerFiles = walkTsFiles(path.join(SRC_ROOT, 'core', 'creation', 'container'));

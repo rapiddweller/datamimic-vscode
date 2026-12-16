@@ -2,15 +2,15 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import type { PlatformHttp } from './platformHttp.js';
-import { parseProjectId } from './platform/identity.js';
+import { parseProjectId } from './identity.js';
 import {
   expectArray,
   expectFiniteNumber,
   expectNonEmptyString,
   expectRecord,
   expectString,
-} from './platform/jsonDecode.js';
+} from './jsonDecode.js';
+import type { PlatformHttpClient } from './platformHttp.js';
 
 export interface PlatformProject {
   readonly id: string;
@@ -18,14 +18,18 @@ export interface PlatformProject {
 }
 
 export class ProjectsApi {
-  constructor(private readonly http: PlatformHttp) {}
+  readonly #http: PlatformHttpClient;
+
+  constructor(http: PlatformHttpClient) {
+    this.#http = http;
+  }
 
   /** Lists all projects visible to the signed-in user, most recently updated first. */
   async list(): Promise<PlatformProject[]> {
     const projects: PlatformProject[] = [];
     let page = 1;
     while (true) {
-      const raw = await this.http.postJson<unknown>('/api/v2/projects/search', {
+      const raw = await this.#http.postJson<unknown>('/api/v2/projects/search', {
         filters: {},
         pagination: { page, per_page: 1000 },
         sorting: { sort_by: 'tc_update', sort_order: 'desc' },
@@ -36,7 +40,7 @@ export class ProjectsApi {
         const row = expectRecord(item, 'project item');
         const id = parseProjectId(expectNonEmptyString(row.identifier, 'project.identifier'));
         const name = expectString(row.name, 'project.name');
-        projects.push({ id, name });
+        projects.push(Object.freeze({ id, name }));
       }
       const meta = expectRecord(response.meta, 'project search meta');
       const pagination = expectRecord(meta.pagination, 'project search pagination');
