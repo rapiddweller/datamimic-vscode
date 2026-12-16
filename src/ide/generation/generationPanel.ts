@@ -7,7 +7,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { safeUnlink } from '../../core/fsUtils.js';
+import { safeUnlink } from '../../core/platform/index.js';
 import {
   EMPTY_COMMENT,
   type GenerationPanelMessage,

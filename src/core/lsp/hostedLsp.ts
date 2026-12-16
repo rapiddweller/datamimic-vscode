@@ -2,7 +2,7 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import { type PlatformHttp, encodeQueryValue } from '../platform/index.js';
+import { type PlatformHttpClient, encodeQueryValue } from '../platform/index.js';
 import { DocumentRef } from '../workspace/index.js';
 
 const PREFIX = 'datamimic://project/';
@@ -97,7 +97,7 @@ interface LspInitIdentity {
 }
 
 export class LspApi {
-  constructor(private readonly http: PlatformHttp) {}
+  constructor(private readonly http: PlatformHttpClient) {}
 
   /** Turns the project's language server on or off for everyone by merging `config.lsp.enabled`. */
   async setEnabled(projectId: string, enabled: boolean): Promise<void> {

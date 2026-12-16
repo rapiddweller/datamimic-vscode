@@ -6,29 +6,26 @@ import { randomUUID } from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { CreationService } from '../core/creation/index.js';
+import { createCreationService } from '../core/creation/index.js';
 import {
-  GenerationService,
   type ObservedGenerationRun,
+  createGenerationService,
   type StartGenerationResult,
   type TaskType,
 } from '../core/generation/index.js';
-import { LspApi, LspService, type LspState, type LspTarget } from '../core/lsp/index.js';
+import { createLspService, type LspState, type LspTarget } from '../core/lsp/index.js';
 import { type McpCredentialStore, type McpTarget, createMcpService } from '../core/mcp/index.js';
 import {
-  PlatformHttp,
   PlatformOrigin,
   type PlatformProject,
-  SessionService,
+  createPlatformRuntime,
 } from '../core/platform/index.js';
 import {
   type ConnectedWorkspace,
   type DetectedProjectFolder,
-  LocksApi,
   type SyncedFileRef,
-  UploadTaskApi,
-  WorkspaceApi,
-  WorkspaceManager,
+  createWorkspaceCreationPort,
+  createWorkspaceManager,
   type WorkspaceState,
   type WorkspaceUpdate,
 } from '../core/workspace/index.js';
@@ -118,8 +115,9 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
   let detectedFolder: DetectedProjectFolder | null = null;
   let lastPublishedActive: ConnectedWorkspace | null = null;
 
-  const sessions = new SessionService(
-    {
+  const { auth: platformAuth, transport } = createPlatformRuntime({
+    clientBindingId,
+    storage: {
       load: async () => context.secrets.get(secretKey),
       save: async (value) => {
         if (value === undefined) {
@@ -129,28 +127,18 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
         }
       },
     },
-    () => {
+    onSessionExpired: () => {
       log('Platform session expired.');
       void handleSessionEnded(false);
     },
-  );
-
-  const http = new PlatformHttp(sessions, clientBindingId);
-  const workspaceApi = new WorkspaceApi(http);
-  const locksApi = new LocksApi(http);
-  const uploadsApi = new UploadTaskApi(http);
-  const lspApi = new LspApi(http);
-
-  const creationService = new CreationService({
-    workspaceApi,
-    uploadsApi,
-    currentAuthContext: () => sessions.currentContext(),
   });
 
-  const generationService = new GenerationService({
-    http,
-    currentAuthContext: () => sessions.currentContext(),
+  const creationService = createCreationService({
+    creationPort: createWorkspaceCreationPort(transport),
+    currentAuthContext: () => platformAuth.currentContext(),
   });
+
+  const generationService = createGenerationService({ transport });
 
   const mcpStore: McpCredentialStore = {
     load: async (key) => context.secrets.get(`datamimic.mcp.${key}`),
@@ -160,11 +148,8 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
   };
   const mcpLockDir = path.join(context.globalStorageUri.fsPath, 'mcp-locks');
 
-  const workspaceManager = new WorkspaceManager({
-    workspaceApi,
-    locksApi,
-    sessions,
-    clientBindingId,
+  const workspaceManager = createWorkspaceManager({
+    transport,
     editor: {
       hasUnsavedEdits: (localFile) => {
         const resolved = path.resolve(localFile);
@@ -191,8 +176,7 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
   };
 
   const platformSession = new PlatformSessionAdapter({
-    sessions,
-    http,
+    auth: platformAuth,
     onBeforeLogin: async () => {
       await closeActiveWorkspace(true);
     },
@@ -207,7 +191,7 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
 
   const reconcileActiveWorkspace = async (): Promise<void> => {
     const roots = detectWorkspaceFolder();
-    const authContext = platformSession.authState.kind === 'signedIn' ? sessions.currentContext() : null;
+    const authContext = platformSession.authState.kind === 'signedIn' ? platformAuth.currentContext() : null;
     await workspaceManager.reconcile(roots, authContext);
   };
 
@@ -224,7 +208,7 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
   };
 
   const openProject = async (project: PlatformProject): Promise<void> => {
-    const authContext = sessions.currentContext();
+    const authContext = platformAuth.currentContext();
     if (platformSession.authState.kind !== 'signedIn' || !authContext) {
       throw new Error('Sign in to a DATAMIMIC Platform first.');
     }
@@ -280,8 +264,8 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
     onWorkspaceUpdateEmitter.fire({ workspace: active, update });
   });
 
-  const unsubAuthGeneration = platformSession.onAuthChanged((auth) => {
-    if (auth.kind !== 'signedIn') {
+  const unsubAuthGeneration = platformSession.onAuthChanged((state) => {
+    if (state.kind !== 'signedIn') {
       generationService.invalidateSession();
     }
   });
@@ -329,17 +313,14 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
     onWorkspaceChanged: onWorkspaceChangedEmitter.event,
     isSignedIn: () => platformSession.authState.kind === 'signedIn',
     createService: (host, onTurnedOff) =>
-      new LspService({
-        api: lspApi,
-        sessions,
-        clientBindingId,
-        currentAuthContext: () => sessions.currentContext(),
+      createLspService({
+        transport,
         host,
         log,
         onTurnedOff,
       }),
     lspTarget: (): LspTarget | null =>
-      detectedFolder ? { identity: detectedFolder.identity, paths: detectedFolder.folder } : null,
+      detectedFolder ? { identity: detectedFolder.identity, paths: detectedFolder.paths } : null,
     log,
   });
 
@@ -349,7 +330,7 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
     get activeWorkspace() {
       return workspaceManager.active;
     },
-    currentAuthContext: () => sessions.currentContext(),
+    currentAuthContext: () => platformAuth.currentContext(),
     log,
   };
 
@@ -363,11 +344,10 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
     onWorkspaceChanged: onWorkspaceChangedEmitter.event,
     createService: (settings) =>
       createMcpService({
-        http,
+        transport,
         productCode: productCode(),
         store: mcpStore,
         lockDir: mcpLockDir,
-        currentAuthContext: () => sessions.currentContext(),
         settings,
         log,
         warn: (msg) => {
@@ -394,7 +374,7 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
     get activeWorkspace() {
       return workspaceManager.active;
     },
-    currentAuthContext: () => sessions.currentContext(),
+    currentAuthContext: () => platformAuth.currentContext(),
   };
 
   const shutdown = async (): Promise<void> => {
@@ -536,7 +516,7 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
 
     vscode.commands.registerCommand('datamimic.openTaskDetails', (node?: TaskTreeNode) => {
       const workspace = workspaceManager.active;
-      const auth = sessions.currentContext();
+      const auth = platformAuth.currentContext();
       if (!workspace || !auth || !node || node.kind !== 'task') {
         return;
       }
@@ -550,7 +530,7 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
 
     vscode.commands.registerCommand('datamimic.stopTask', async (node?: TaskTreeNode) => {
       const workspace = workspaceManager.active;
-      const auth = sessions.currentContext();
+      const auth = platformAuth.currentContext();
       if (!workspace || !auth || !node || node.kind !== 'task') {
         return;
       }
@@ -619,7 +599,7 @@ export function composeExtension(context: vscode.ExtensionContext): ExtensionCom
           hasMcpDefinition: () => mcp.provideMcpServerDefinitions().length > 0,
           startGeneration: async (taskType = 'standard', failSave = false) => {
             const active = workspaceManager.active;
-            const auth = sessions.currentContext();
+            const auth = platformAuth.currentContext();
             if (!active || !auth) {
               throw new Error('No active workspace or session.');
             }

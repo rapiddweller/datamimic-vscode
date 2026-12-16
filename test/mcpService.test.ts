@@ -6,14 +6,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  McpService,
-  type McpSettings,
-  type McpTarget,
-} from '../src/core/mcp/index.js';
+import { McpService } from '../src/core/mcp/mcpService.js';
+import type { McpSettings, McpTarget } from '../src/core/mcp/index.js';
 import type { McpAccess, McpServerConfig } from '../src/core/mcp/mcpAccess.js';
-import { createProjectRef } from '../src/core/platform/index.js';
-import { PlatformOrigin } from '../src/core/platformHttp.js';
+import { createProjectRef, PlatformOrigin } from '../src/core/platform/index.js';
 
 const origin = PlatformOrigin.parse('https://platform.example.com');
 

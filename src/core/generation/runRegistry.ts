@@ -54,50 +54,57 @@ interface Subscription {
 }
 
 class RunEntry {
-  private readonly subscribers = new Set<Subscription>();
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  private inFlightRefresh: Promise<GenerationSnapshot> | null = null;
-  private currentSnapshot: GenerationSnapshot | null = null;
-  private disposed = false;
+  readonly #subscribers = new Set<Subscription>();
+  #timer: ReturnType<typeof setTimeout> | null = null;
+  #inFlightRefresh: Promise<GenerationSnapshot> | null = null;
+  #currentSnapshot: GenerationSnapshot | null = null;
+  #disposed = false;
+  readonly #run: GenerationRun;
+  readonly #pollIntervalMs: number;
+  readonly #onEmpty: (entry: RunEntry) => void;
 
+  public readonly key: string;
+  public readonly ref: RunRef;
   public readonly handle: ObservedGenerationRun;
 
   constructor(
-    public readonly key: string,
-    public readonly ref: RunRef,
-    private readonly run: GenerationRun,
-    private readonly pollIntervalMs: number,
-    private readonly onEmpty: (entry: RunEntry) => void,
+    key: string,
+    ref: RunRef,
+    run: GenerationRun,
+    pollIntervalMs: number,
+    onEmpty: (entry: RunEntry) => void,
   ) {
+    this.key = key;
+    this.ref = Object.freeze({ ...ref });
+    this.#run = run;
+    this.#pollIntervalMs = pollIntervalMs;
+    this.#onEmpty = onEmpty;
+
     const entry = this;
-    this.handle = {
+    this.handle = Object.freeze({
       ref: this.ref,
       projectId: this.ref.project.projectId,
       taskId: this.ref.taskId,
       get latest(): GenerationSnapshot | null {
-        return entry.currentSnapshot;
+        return entry.#currentSnapshot;
       },
-      subscribe: (listener, onEnded) => this.subscribe(listener, onEnded),
-      refreshNow: () => this.refreshNow(),
-    };
-  }
-
-  get subscriberCount(): number {
-    return this.subscribers.size;
+      subscribe: (listener: GenerationSnapshotListener, onEnded?: ObservationEndedListener) => entry.subscribe(listener, onEnded),
+      refreshNow: () => entry.refreshNow(),
+    });
   }
 
   subscribe(listener: GenerationSnapshotListener, onEnded?: ObservationEndedListener): () => void {
-    if (this.disposed) {
+    if (this.#disposed) {
       notifyEnded(onEnded);
       return () => {};
     }
-    const wasEmpty = this.subscribers.size === 0;
+    const wasEmpty = this.#subscribers.size === 0;
     const subscription: Subscription = { listener, onEnded };
-    this.subscribers.add(subscription);
+    this.#subscribers.add(subscription);
 
-    if (this.currentSnapshot) {
+    if (this.#currentSnapshot) {
       try {
-        listener(this.currentSnapshot);
+        listener(this.#currentSnapshot);
       } catch {
         // Isolate subscriber errors.
       }
@@ -107,8 +114,8 @@ class RunEntry {
       void this.refreshNow().catch(() => {
         // Snapshot errors are surfaced on the snapshot itself or entry was disposed.
       });
-    } else if (this.currentSnapshot?.needsRefresh && !this.timer && !this.inFlightRefresh) {
-      this.scheduleNextPoll();
+    } else if (this.#currentSnapshot?.needsRefresh && !this.#timer && !this.#inFlightRefresh) {
+      this.#scheduleNextPoll();
     }
 
     let unsubscribed = false;
@@ -117,32 +124,33 @@ class RunEntry {
         return;
       }
       unsubscribed = true;
-      this.subscribers.delete(subscription);
-      if (this.subscribers.size === 0 && !this.disposed) {
+      this.#subscribers.delete(subscription);
+      if (this.#subscribers.size === 0 && !this.#disposed) {
         this.dispose();
-        this.onEmpty(this);
+        this.#onEmpty(this);
       }
     };
   }
 
   refreshNow(): Promise<GenerationSnapshot> {
-    if (this.disposed) {
+    if (this.#disposed) {
       return Promise.reject(new Error('The generation observation is closed.'));
     }
-    if (this.inFlightRefresh) {
-      return this.inFlightRefresh;
+    if (this.#inFlightRefresh) {
+      return this.#inFlightRefresh;
     }
-    this.clearTimer();
+    this.#clearTimer();
 
-    const task = this.run
+    const task = this.#run
       .refresh()
-      .then((snapshot) => {
-        if (this.disposed) {
+      .then((rawSnapshot) => {
+        const snapshot = Object.freeze(rawSnapshot);
+        if (this.#disposed) {
           return snapshot;
         }
-        this.currentSnapshot = snapshot;
-        for (const subscription of Array.from(this.subscribers)) {
-          if (!this.subscribers.has(subscription)) {
+        this.#currentSnapshot = snapshot;
+        for (const subscription of Array.from(this.#subscribers)) {
+          if (!this.#subscribers.has(subscription)) {
             continue;
           }
           try {
@@ -151,55 +159,55 @@ class RunEntry {
             // Isolate subscriber errors.
           }
         }
-        if (snapshot.needsRefresh && this.subscribers.size > 0 && !this.disposed) {
-          this.scheduleNextPoll();
+        if (snapshot.needsRefresh && this.#subscribers.size > 0 && !this.#disposed) {
+          this.#scheduleNextPoll();
         }
         return snapshot;
       })
       .finally(() => {
-        if (this.inFlightRefresh === task) {
-          this.inFlightRefresh = null;
+        if (this.#inFlightRefresh === task) {
+          this.#inFlightRefresh = null;
         }
       });
 
-    this.inFlightRefresh = task;
+    this.#inFlightRefresh = task;
     return task;
   }
 
   dispose(): void {
-    if (this.disposed) {
+    if (this.#disposed) {
       return;
     }
-    this.disposed = true;
-    this.clearTimer();
-    const remaining = Array.from(this.subscribers);
-    this.subscribers.clear();
-    this.run.close();
+    this.#disposed = true;
+    this.#clearTimer();
+    const remaining = Array.from(this.#subscribers);
+    this.#subscribers.clear();
+    this.#run.close();
     for (const subscription of remaining) {
       notifyEnded(subscription.onEnded);
     }
   }
 
-  private scheduleNextPoll(): void {
-    if (this.disposed || this.timer || this.subscribers.size === 0) {
+  #scheduleNextPoll(): void {
+    if (this.#disposed || this.#timer || this.#subscribers.size === 0) {
       return;
     }
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      if (this.disposed || this.subscribers.size === 0) {
+    this.#timer = setTimeout(() => {
+      this.#timer = null;
+      if (this.#disposed || this.#subscribers.size === 0) {
         return;
       }
       void this.refreshNow().catch(() => {
         // Entry disposed during poll.
       });
-    }, this.pollIntervalMs);
-    this.timer.unref?.();
+    }, this.#pollIntervalMs);
+    this.#timer.unref?.();
   }
 
-  private clearTimer(): void {
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
+  #clearTimer(): void {
+    if (this.#timer) {
+      clearTimeout(this.#timer);
+      this.#timer = null;
     }
   }
 }
@@ -216,63 +224,65 @@ function notifyEnded(onEnded: ObservationEndedListener | undefined): void {
 }
 
 /**
- * Single owner for generation run observation lifecycles across native VS Code Tasks and panels.
- * Deduplicates refreshes and polls per bound [RunRef], cleaning up timers when the last subscriber leaves.
+ * Internal owner for generation run observation lifecycles.
+ * Private to `src/core/generation/`; accessed externally only through `GenerationService`.
  */
 export class GenerationRunRegistry {
-  private readonly entries = new Map<string, RunEntry>();
-  private readonly pollIntervalMs: number;
-  private readonly now: () => number;
+  readonly #entries = new Map<string, RunEntry>();
+  readonly #api: GenerationApi;
+  readonly #pollIntervalMs: number;
+  readonly #now: () => number;
 
-  constructor(private readonly options: GenerationRunRegistryOptions) {
-    this.pollIntervalMs = options.pollIntervalMs ?? 2_000;
-    this.now = options.now ?? (() => Date.now());
+  constructor(options: GenerationRunRegistryOptions) {
+    this.#api = options.api;
+    this.#pollIntervalMs = options.pollIntervalMs ?? 2_000;
+    this.#now = options.now ?? (() => Date.now());
   }
 
   /** Returns the shared observation handle for [ref], reusing an active entry when the auth epoch matches. */
   observe(ref: RunRef, options: ObserveRunOptions = {}): ObservedGenerationRun {
     const key = runRefKey(ref);
-    const existing = this.entries.get(key);
+    const existing = this.#entries.get(key);
     if (existing && existing.ref.auth.epoch === ref.auth.epoch) {
       return existing.handle;
     }
     if (existing) {
       existing.dispose();
-      this.entries.delete(key);
+      this.#entries.delete(key);
     }
 
-    const boundApi = this.options.api.boundTo(ref.auth.origin);
+    const boundApi = this.#api.boundTo(ref.auth.origin);
     const run = new GenerationRun(
       boundApi,
       ref.project.projectId,
       ref.taskId,
-      options.startedAt ?? this.now(),
-      this.now,
+      options.startedAt ?? this.#now(),
+      this.#now,
     );
     if (options.awaitVisibility) {
       run.awaitVisibility();
     }
 
-    const entry = new RunEntry(key, ref, run, this.pollIntervalMs, (empty) => {
-      if (this.entries.get(key) === empty) {
-        this.entries.delete(key);
+    const entry = new RunEntry(key, ref, run, this.#pollIntervalMs, (empty) => {
+      if (this.#entries.get(key) === empty) {
+        this.#entries.delete(key);
       }
     });
-    this.entries.set(key, entry);
+    this.#entries.set(key, entry);
     return entry.handle;
   }
 
   /** Number of currently active observed runs (primarily for diagnostics and tests). */
   get activeCount(): number {
-    return this.entries.size;
+    return this.#entries.size;
   }
 
   /** Stops all observations belonging to an invalidated auth epoch (or all observations when omitted). */
   invalidateSession(epoch?: number): void {
-    for (const [key, entry] of Array.from(this.entries.entries())) {
+    for (const [key, entry] of Array.from(this.#entries.entries())) {
       if (epoch === undefined || entry.ref.auth.epoch === epoch) {
         entry.dispose();
-        this.entries.delete(key);
+        this.#entries.delete(key);
       }
     }
   }

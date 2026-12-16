@@ -5,7 +5,7 @@
 import type WebSocket from 'ws';
 import {
   type PlatformSocketHandle,
-  type SessionService,
+  type PlatformTransport,
   encodeQueryValue,
 } from '../platform/index.js';
 
@@ -66,111 +66,128 @@ const CLIENT_BINDING_SUPERSEDED = 4001;
  * Receive-only workspace event stream of one platform project.
  * Lock state is unknown until the first snapshot arrives.
  */
+export type WorkspaceSocketTransport = Pick<PlatformTransport, 'clientBindingId' | 'openWebSocket'>;
+
 export class WorkspaceEventStream {
-  private socket: WebSocket | null = null;
-  private watchdogTimer: ReturnType<typeof setInterval> | null = null;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private lastMessageAt = Date.now();
-  private attempt = 0;
-  private state: StreamState = StreamState.IDLE;
-  private closed = false;
-  private connectGeneration = 0;
+  #socket: WebSocket | null = null;
+  #watchdogTimer: ReturnType<typeof setInterval> | null = null;
+  #reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  #lastMessageAt = Date.now();
+  #attempt = 0;
+  #state: StreamState = StreamState.IDLE;
+  #closed = false;
+  #connectGeneration = 0;
+  readonly #transport: WorkspaceSocketTransport;
+  readonly #projectId: string;
+  readonly #onEvent: (event: WorkspaceEvent) => void;
+  readonly #onState: (state: StreamState) => void;
+  readonly #log: (message: string) => void;
+  readonly #reconnectDelaysMs: readonly number[];
 
   constructor(
-    private readonly sessions: SessionService,
-    private readonly clientBindingId: string,
-    private readonly projectId: string,
-    private readonly onEvent: (event: WorkspaceEvent) => void,
-    private readonly onState: (state: StreamState) => void,
-    private readonly log: (message: string) => void = () => {},
-    private readonly reconnectDelaysMs: readonly number[] = DEFAULT_RECONNECT_DELAYS_MS,
+    transport: WorkspaceSocketTransport,
+    projectId: string,
+    onEvent: (event: WorkspaceEvent) => void,
+    onState: (state: StreamState) => void,
+    log: (message: string) => void = () => {},
+    reconnectDelaysMs: readonly number[] = DEFAULT_RECONNECT_DELAYS_MS,
   ) {
     if (reconnectDelaysMs.length === 0) {
       throw new Error('Reconnect delays must not be empty.');
     }
+    this.#transport = transport;
+    this.#projectId = projectId;
+    this.#onEvent = onEvent;
+    this.#onState = onState;
+    this.#log = log;
+    this.#reconnectDelaysMs = reconnectDelaysMs;
   }
 
   get currentState(): StreamState {
-    return this.state;
+    return this.#state;
   }
 
   /** Connects, or reconnects after giving up; a superseded or closed stream stays down. */
   start(): void {
-    if (this.closed) {
+    if (this.#closed) {
       return;
     }
-    if (this.state !== StreamState.IDLE && this.state !== StreamState.UNAVAILABLE && this.state !== StreamState.REFUSED) {
+    if (
+      this.#state !== StreamState.IDLE &&
+      this.#state !== StreamState.UNAVAILABLE &&
+      this.#state !== StreamState.REFUSED
+    ) {
       return;
     }
-    this.clearReconnect();
-    this.attempt = 0;
-    this.setState(StreamState.CONNECTING);
-    this.connect();
+    this.#clearReconnect();
+    this.#attempt = 0;
+    this.#setState(StreamState.CONNECTING);
+    this.#connect();
   }
 
   /** Permanently closes the stream and cancels pending timers. */
   close(): void {
-    if (this.closed) {
+    if (this.#closed) {
       return;
     }
-    this.closed = true;
-    this.clearReconnect();
-    this.stopSocket();
-    this.setState(StreamState.CLOSED);
+    this.#closed = true;
+    this.#clearReconnect();
+    this.#stopSocket();
+    this.#setState(StreamState.CLOSED);
   }
 
-  private connect(): void {
-    if (this.closed || this.state === StreamState.SUPERSEDED) {
+  #connect(): void {
+    if (this.#closed || this.#state === StreamState.SUPERSEDED) {
       return;
     }
-    const generation = ++this.connectGeneration;
-    if (this.state !== StreamState.UNAVAILABLE) {
-      this.setState(StreamState.CONNECTING);
+    const generation = ++this.#connectGeneration;
+    if (this.#state !== StreamState.UNAVAILABLE) {
+      this.#setState(StreamState.CONNECTING);
     }
 
-    const path = `/api/v2/projects/${encodeQueryValue(this.projectId)}/workspace/events?client_binding_id=${encodeQueryValue(this.clientBindingId)}`;
-    const handle = this.sessions.openWebSocket(this.clientBindingId, path);
+    const path = `/api/v2/projects/${encodeQueryValue(this.#projectId)}/workspace/events?client_binding_id=${encodeQueryValue(this.#transport.clientBindingId)}`;
+    const handle = this.#transport.openWebSocket(path);
     if (!handle) {
-      this.setState(StreamState.UNAVAILABLE);
+      this.#setState(StreamState.UNAVAILABLE);
       return;
     }
     const ws = handle.socket;
     let handshakeHandled = false;
 
     ws.on('open', () => {
-      if (this.closed || generation !== this.connectGeneration) {
+      if (this.#closed || generation !== this.#connectGeneration) {
         ws.terminate();
         return;
       }
-      this.stopSocket();
-      this.socket = ws;
-      this.lastMessageAt = Date.now();
+      this.#stopSocket();
+      this.#socket = ws;
+      this.#lastMessageAt = Date.now();
     });
 
     ws.on('message', (data, isBinary) => {
-      if (isBinary || !this.ownsSocket(ws, generation)) {
+      if (isBinary || !this.#ownsSocket(ws, generation)) {
         return;
       }
-      this.onMessage(data.toString('utf8'));
+      this.#onMessage(data.toString('utf8'));
     });
 
     ws.on('unexpected-response', (_req, res) => {
       handshakeHandled = true;
       ws.terminate();
-      if (this.closed || generation !== this.connectGeneration) {
+      if (this.#closed || generation !== this.#connectGeneration) {
         return;
       }
-      this.onConnectFailed(handle, res.statusCode ?? -1);
+      this.#onConnectFailed(handle, res.statusCode ?? -1);
     });
 
     ws.on('close', (code) => {
       if (handshakeHandled) {
         return;
       }
-      if (this.ownsSocket(ws, generation)) {
-        this.onClosed(code);
-      } else if (!this.closed && generation === this.connectGeneration && this.socket === null) {
-        this.scheduleReconnect();
+      if (this.#ownsSocket(ws, generation)) {
+        this.#onClosed(code);
+      } else if (!this.#closed && generation === this.#connectGeneration && this.#socket === null) {
+        this.#scheduleReconnect();
       }
     });
 
@@ -178,33 +195,33 @@ export class WorkspaceEventStream {
       if (handshakeHandled) {
         return;
       }
-      if (this.closed || generation !== this.connectGeneration) {
+      if (this.#closed || generation !== this.#connectGeneration) {
         return;
       }
-      this.log(`Live updates of ${this.projectId} failed: ${error.message}`);
-      if (this.ownsSocket(ws, generation)) {
-        this.onClosed(-1);
-      } else if (this.socket === null) {
+      this.#log(`Live updates of ${this.#projectId} failed: ${error.message}`);
+      if (this.#ownsSocket(ws, generation)) {
+        this.#onClosed(-1);
+      } else if (this.#socket === null) {
         ws.terminate();
-        this.scheduleReconnect();
+        this.#scheduleReconnect();
       }
     });
   }
 
-  private onConnectFailed(handle: PlatformSocketHandle, statusCode: number): void {
-    this.log(`Live updates of ${this.projectId} did not connect: HTTP ${statusCode}`);
+  #onConnectFailed(handle: PlatformSocketHandle, statusCode: number): void {
+    this.#log(`Live updates of ${this.#projectId} did not connect: HTTP ${statusCode}`);
     if (statusCode === 401) {
-      this.setState(StreamState.UNAVAILABLE);
+      this.#setState(StreamState.UNAVAILABLE);
       void handle.expire();
     } else if (statusCode === 403) {
-      this.setState(StreamState.REFUSED);
+      this.#setState(StreamState.REFUSED);
     } else {
-      this.scheduleReconnect();
+      this.#scheduleReconnect();
     }
   }
 
-  private onMessage(text: string): void {
-    this.lastMessageAt = Date.now();
+  #onMessage(text: string): void {
+    this.#lastMessageAt = Date.now();
     let raw: unknown;
     try {
       raw = JSON.parse(text);
@@ -213,68 +230,70 @@ export class WorkspaceEventStream {
     }
     const parsed = decodeWorkspaceEvent(raw);
     if (!parsed) {
-      this.log(`Ignored malformed workspace event for ${this.projectId}.`);
+      this.#log(`Ignored malformed workspace event for ${this.#projectId}.`);
       return;
     }
     if (parsed.type !== 'ping') {
-      this.attempt = 0;
+      this.#attempt = 0;
     }
     if (parsed.type === 'snapshot') {
-      this.setState(StreamState.LIVE);
-      this.startWatchdog(parsed.transport);
+      this.#setState(StreamState.LIVE);
+      this.#startWatchdog(parsed.transport);
     }
-    this.onEvent(parsed);
+    this.#onEvent(parsed);
   }
 
-  private startWatchdog(transport: TransportConfig): void {
-    this.clearWatchdog();
+  #startWatchdog(transport: TransportConfig): void {
+    this.#clearWatchdog();
     const intervalMs = Math.max(1, transport.keepalive_interval_seconds) * 1_000;
     const staleMs = Math.max(1, transport.stale_after_seconds) * 1_000;
-    this.watchdogTimer = setInterval(() => {
-      if (Date.now() - this.lastMessageAt > staleMs) {
-        this.stopSocket();
-        this.scheduleReconnect();
+    this.#watchdogTimer = setInterval(() => {
+      if (Date.now() - this.#lastMessageAt > staleMs) {
+        this.#stopSocket();
+        this.#scheduleReconnect();
       }
     }, intervalMs);
-    this.watchdogTimer.unref?.();
+    this.#watchdogTimer.unref?.();
   }
 
-  private onClosed(code: number): void {
-    this.stopSocket();
-    if (this.state === StreamState.CLOSED) {
+  #onClosed(code: number): void {
+    this.#stopSocket();
+    if (this.#state === StreamState.CLOSED) {
       return;
     }
     if (code === CLIENT_BINDING_SUPERSEDED) {
-      this.setState(StreamState.SUPERSEDED);
+      this.#setState(StreamState.SUPERSEDED);
     } else {
-      this.scheduleReconnect();
+      this.#scheduleReconnect();
     }
   }
 
-  private scheduleReconnect(): void {
-    if (this.closed || this.state === StreamState.SUPERSEDED) {
+  #scheduleReconnect(): void {
+    if (this.#closed || this.#state === StreamState.SUPERSEDED) {
       return;
     }
-    this.clearReconnect();
-    const delayMs = this.reconnectDelaysMs[Math.min(this.attempt, this.reconnectDelaysMs.length - 1)];
-    this.attempt += 1;
-    this.setState(this.attempt > this.reconnectDelaysMs.length ? StreamState.UNAVAILABLE : StreamState.CONNECTING);
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      this.connect();
+    this.#clearReconnect();
+    const delayMs = this.#reconnectDelaysMs[Math.min(this.#attempt, this.#reconnectDelaysMs.length - 1)];
+    this.#attempt += 1;
+    this.#setState(
+      this.#attempt > this.#reconnectDelaysMs.length ? StreamState.UNAVAILABLE : StreamState.CONNECTING,
+    );
+    this.#reconnectTimer = setTimeout(() => {
+      this.#reconnectTimer = null;
+      this.#connect();
     }, delayMs);
-    this.reconnectTimer.unref?.();
+    this.#reconnectTimer.unref?.();
   }
 
-  private ownsSocket(ws: WebSocket, generation: number): boolean {
-    return !this.closed && generation === this.connectGeneration && this.socket === ws;
+  #ownsSocket(ws: WebSocket, generation: number): boolean {
+    return !this.#closed && generation === this.#connectGeneration && this.#socket === ws;
   }
 
-  private stopSocket(): void {
-    this.clearWatchdog();
-    if (this.socket) {
-      const s = this.socket;
-      this.socket = null;
+  #stopSocket(): void {
+    this.#clearWatchdog();
+    if (this.#socket) {
+      const s = this.#socket;
+      this.#socket = null;
       try {
         s.terminate();
       } catch {
@@ -283,27 +302,27 @@ export class WorkspaceEventStream {
     }
   }
 
-  private clearWatchdog(): void {
-    if (this.watchdogTimer) {
-      clearInterval(this.watchdogTimer);
-      this.watchdogTimer = null;
+  #clearWatchdog(): void {
+    if (this.#watchdogTimer) {
+      clearInterval(this.#watchdogTimer);
+      this.#watchdogTimer = null;
     }
   }
 
-  private clearReconnect(): void {
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
+  #clearReconnect(): void {
+    if (this.#reconnectTimer) {
+      clearTimeout(this.#reconnectTimer);
+      this.#reconnectTimer = null;
     }
   }
 
-  private setState(next: StreamState): void {
-    if (this.state === next) {
+  #setState(next: StreamState): void {
+    if (this.#state === next) {
       return;
     }
-    this.state = next;
-    this.log(`Live updates of ${this.projectId}: ${next}`);
-    this.onState(next);
+    this.#state = next;
+    this.#log(`Live updates of ${this.#projectId}: ${next}`);
+    this.#onState(next);
   }
 }
 

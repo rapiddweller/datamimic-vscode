@@ -3,15 +3,10 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from 'vitest';
-import {
-  CreationService,
-  decodeCreationPanelMessage,
-  validateCreationSubmission,
-  type CreationFlow,
-} from '../src/core/creation/index.js';
-import { createProjectRef } from '../src/core/platform/index.js';
-import { PlatformOrigin } from '../src/core/platformHttp.js';
-import type { UploadTaskApi, WorkspaceApi } from '../src/core/workspace/index.js';
+import { CreationService } from '../src/core/creation/creationService.js';
+import { decodeCreationPanelMessage, validateCreationSubmission, type CreationFlow } from '../src/core/creation/index.js';
+import { createProjectRef, PlatformOrigin } from '../src/core/platform/index.js';
+import type { WorkspaceCreationPort } from '../src/core/workspace/index.js';
 
 const origin = PlatformOrigin.parse('https://platform.example.com');
 const project = createProjectRef(origin, 'p1');
@@ -37,8 +32,7 @@ const flow: CreationFlow = {
 
 function service(current: ReturnType<typeof context> | null) {
   return new CreationService({
-    workspaceApi: {} as WorkspaceApi,
-    uploadsApi: {} as UploadTaskApi,
+    creationPort: {} as WorkspaceCreationPort,
     currentAuthContext: () => current,
   });
 }

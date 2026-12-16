@@ -4,36 +4,42 @@
 
 /**
  * Public entry point of the Workspace core module.
- * Internal collaborators (ProjectSync, LockService, FileSaver, FileBases) remain private.
+ * Concrete collaborators (`WorkspaceSession`, `ProjectFolder`, `ProjectSync`, `LockService`,
+ * `FileSaver`, `FileBases`, `WorkspaceApi`, `LocksApi`, `UploadTaskApi`, `WorkspaceEventStream`)
+ * remain strictly private inside `src/core/workspace/`.
  */
 
 export { UploadFailure } from './fileSaver.js';
-export { LocksApi } from './locksApi.js';
+export { FolderInUseError, type FolderIdentity } from './projectFolder.js';
+export { type LocalEditor } from './projectSync.js';
+export { UploadFileType, type UploadStatus } from './uploadTaskApi.js';
+export { DocumentRef, type FileTemplate } from './workspaceApi.js';
 export {
-  FolderInUseError,
-  ProjectFolder,
-  type FolderIdentity,
-} from './projectFolder.js';
-export { UploadFileType, UploadTaskApi } from './uploadTaskApi.js';
-export {
-  DocumentRef,
-  WorkspaceApi,
-  type FileTemplate,
-} from './workspaceApi.js';
+  createWorkspaceCreationPort,
+  type WorkspaceCreationPort,
+} from './workspaceCreationPort.js';
 export { StreamState, type LockProjection, type OwnerRelation } from './workspaceEvents.js';
+export {
+  createWorkspaceManager,
+  type WorkspaceManager,
+  type ConnectedWorkspace,
+  type CreateWorkspaceManagerOptions,
+  type DetectedProjectFolder,
+  type PreparedProjectFolder,
+  type WorkspaceState,
+} from './workspaceManager.js';
 export {
   parseProjectPath,
   type EditorSavePort,
+  type FileEvent,
   type FileNotice,
+  type FileResolution,
+  type FileState,
+  type FlushOptions,
+  type FlushResult,
   type SyncIssue,
   type SyncedFileRef,
+  type WorkspacePathMapper,
   type WorkspacePort,
   type WorkspaceUpdate,
 } from './workspacePort.js';
-export {
-  WorkspaceManager,
-  type ConnectedWorkspace,
-  type DetectedProjectFolder,
-  type WorkspaceState,
-} from './workspaceManager.js';
-export { WorkspaceSession } from './workspaceSession.js';

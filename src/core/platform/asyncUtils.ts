@@ -2,16 +2,16 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import { CancellationError } from './platform/index.js';
+import { CancellationError } from './errors.js';
 
 /** Simple FIFO async mutex to serialize overlapping async workflows. */
 export class AsyncMutex {
-  private tail: Promise<void> = Promise.resolve();
+  #tail: Promise<void> = Promise.resolve();
 
   async runExclusive<T>(fn: () => Promise<T>): Promise<T> {
     let release!: () => void;
-    const prev = this.tail;
-    this.tail = new Promise<void>((resolve) => {
+    const prev = this.#tail;
+    this.#tail = new Promise<void>((resolve) => {
       release = resolve;
     });
     await prev;

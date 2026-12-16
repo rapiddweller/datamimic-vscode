@@ -6,17 +6,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { PlatformHttp } from '../src/core/platformHttp.js';
-import { SessionService } from '../src/core/sessionService.js';
-import {
-  LocksApi,
-  ProjectFolder,
-  StreamState,
-  WorkspaceApi,
-  WorkspaceManager,
-  type WorkspaceState,
-} from '../src/core/workspace/index.js';
+import { PlatformHttp } from '../src/core/platform/platformHttp.js';
+import { SessionService } from '../src/core/platform/sessionService.js';
+import { ProjectFolder } from '../src/core/workspace/projectFolder.js';
+import { StreamState, type WorkspaceState } from '../src/core/workspace/index.js';
+import { WorkspaceManager } from '../src/core/workspace/workspaceManager.js';
 import { FakePlatform, waitFor } from './fakePlatform.js';
+import { testTransport } from './testTransport.js';
 
 function createDeferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
@@ -65,10 +61,7 @@ describe('WorkspaceManager lifecycle ownership, fencing, and metadata validation
     const states: WorkspaceState['kind'][] = [];
 
     const manager = new WorkspaceManager({
-      workspaceApi: new WorkspaceApi(http),
-      locksApi: new LocksApi(http),
-      sessions,
-      clientBindingId: http.clientBindingId,
+      transport: testTransport(sessions, http.clientBindingId),
       editor: { hasUnsavedEdits: () => false, filesChanged: () => {} },
     });
     manager.subscribeState((s) => states.push(s.kind));
@@ -112,10 +105,7 @@ describe('WorkspaceManager lifecycle ownership, fencing, and metadata validation
     const connectedIds: string[] = [];
 
     const manager = new WorkspaceManager({
-      workspaceApi: new WorkspaceApi(http),
-      locksApi: new LocksApi(http),
-      sessions,
-      clientBindingId: http.clientBindingId,
+      transport: testTransport(sessions, http.clientBindingId),
       editor: { hasUnsavedEdits: () => false, filesChanged: () => {} },
       beforeActivate: async ({ project }) => {
         if (project.projectId === 'proj-a') {
@@ -163,10 +153,7 @@ describe('WorkspaceManager lifecycle ownership, fencing, and metadata validation
     const connectedIds: string[] = [];
 
     const manager = new WorkspaceManager({
-      workspaceApi: new WorkspaceApi(http),
-      locksApi: new LocksApi(http),
-      sessions,
-      clientBindingId: http.clientBindingId,
+      transport: testTransport(sessions, http.clientBindingId),
       editor: { hasUnsavedEdits: () => false, filesChanged: () => {} },
       beforeActivate: async () => {
         enteredA.resolve();
@@ -204,10 +191,7 @@ describe('WorkspaceManager lifecycle ownership, fencing, and metadata validation
     const auth = sessions.currentContext()!;
 
     const manager = new WorkspaceManager({
-      workspaceApi: new WorkspaceApi(http),
-      locksApi: new LocksApi(http),
-      sessions,
-      clientBindingId: http.clientBindingId,
+      transport: testTransport(sessions, http.clientBindingId),
       editor: { hasUnsavedEdits: () => false, filesChanged: () => {} },
     });
 
@@ -230,10 +214,7 @@ describe('WorkspaceManager lifecycle ownership, fencing, and metadata validation
     const auth = sessions.currentContext()!;
 
     const manager = new WorkspaceManager({
-      workspaceApi: new WorkspaceApi(http),
-      locksApi: new LocksApi(http),
-      sessions,
-      clientBindingId: http.clientBindingId,
+      transport: testTransport(sessions, http.clientBindingId),
       editor: { hasUnsavedEdits: () => false, filesChanged: () => {} },
     });
 
@@ -278,10 +259,7 @@ describe('WorkspaceManager lifecycle ownership, fencing, and metadata validation
     const baseDir = path.join(tempRoot, 'projects-base');
 
     const manager = new WorkspaceManager({
-      workspaceApi: new WorkspaceApi(http),
-      locksApi: new LocksApi(http),
-      sessions,
-      clientBindingId: http.clientBindingId,
+      transport: testTransport(sessions, http.clientBindingId),
       editor: { hasUnsavedEdits: () => false, filesChanged: () => {} },
     });
 
@@ -312,10 +290,7 @@ describe('WorkspaceManager lifecycle ownership, fencing, and metadata validation
     const baseDir = path.join(tempRoot, 'projects-ro');
 
     const manager = new WorkspaceManager({
-      workspaceApi: new WorkspaceApi(http),
-      locksApi: new LocksApi(http),
-      sessions,
-      clientBindingId: http.clientBindingId,
+      transport: testTransport(sessions, http.clientBindingId),
       editor: { hasUnsavedEdits: () => false, filesChanged: () => {} },
     });
 

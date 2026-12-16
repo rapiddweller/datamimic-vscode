@@ -6,22 +6,18 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { PlatformHttp } from '../src/core/platformHttp.js';
-import { SessionService } from '../src/core/sessionService.js';
-import {
-  LocksApi,
-  FolderInUseError,
-  ProjectFolder,
-  StreamState,
-  WorkspaceApi,
-  WorkspaceSession,
-  parseProjectPath,
-} from '../src/core/workspace/index.js';
+import { PlatformHttp } from '../src/core/platform/platformHttp.js';
+import { SessionService } from '../src/core/platform/sessionService.js';
+import { LocksApi } from '../src/core/workspace/locksApi.js';
+import { FolderInUseError, StreamState, parseProjectPath } from '../src/core/workspace/index.js';
+import { ProjectFolder, sha256 } from '../src/core/workspace/projectFolder.js';
+import { WorkspaceApi } from '../src/core/workspace/workspaceApi.js';
+import { WorkspaceSession } from '../src/core/workspace/workspaceSession.js';
 import { LatestResult } from '../src/core/workspace/latestResult.js';
-import { sha256 } from '../src/core/workspace/projectFolder.js';
 import { SyncStep, reconcile } from '../src/core/workspace/projectSync.js';
 import { WorkspaceEventStream, decodeWorkspaceEvent } from '../src/core/workspace/workspaceEvents.js';
 import { FakePlatform, waitFor } from './fakePlatform.js';
+import { testTransport } from './testTransport.js';
 
 describe('Workspace folder, three-way sync, locks, and live event stream', () => {
   let platform: FakePlatform;
@@ -151,8 +147,7 @@ describe('Workspace folder, three-way sync, locks, and live event stream', () =>
       folder,
       new WorkspaceApi(http),
       new LocksApi(http),
-      sessions,
-      http.clientBindingId,
+      testTransport(sessions, http.clientBindingId),
       {
         hasUnsavedEdits: (file) => unsaved.has(path.resolve(file)),
         filesChanged: () => {},
@@ -287,8 +282,7 @@ describe('Workspace folder, three-way sync, locks, and live event stream', () =>
       folder,
       new WorkspaceApi(http),
       new LocksApi(http),
-      sessions,
-      http.clientBindingId,
+      testTransport(sessions, http.clientBindingId),
       { hasUnsavedEdits: () => false, filesChanged: () => {} },
     );
 
@@ -322,8 +316,7 @@ describe('Workspace folder, three-way sync, locks, and live event stream', () =>
     platform.nextEventsHandshakeStatus = 403;
     const states: StreamState[] = [];
     const refusedStream = new WorkspaceEventStream(
-      sessions,
-      'client-a',
+      testTransport(sessions, 'client-a'),
       'proj-ws',
       () => {},
       (s) => states.push(s),
@@ -337,8 +330,7 @@ describe('Workspace folder, three-way sync, locks, and live event stream', () =>
     // 4001 close marks stream SUPERSEDED
     const states2: StreamState[] = [];
     const supStream = new WorkspaceEventStream(
-      sessions,
-      'client-a',
+      testTransport(sessions, 'client-a'),
       'proj-ws',
       () => {},
       (s) => states2.push(s),

@@ -2,8 +2,13 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import { type AuthSessionContext, type ProjectRef, isAuthContextValid } from '../platform/index.js';
-import type { FileTemplate, UploadTaskApi, WorkspaceApi, WorkspacePort } from '../workspace/index.js';
+import {
+  type AuthSessionContext,
+  type ProjectRef,
+  isAuthContextValid,
+  projectRefsEqual,
+} from '../platform/index.js';
+import type { FileTemplate, WorkspaceCreationPort, WorkspacePort } from '../workspace/index.js';
 import type { CreationFlow } from './creationFlow.js';
 import { type CreationSubmission, validateCreationSubmission } from './creationMessages.js';
 import {
@@ -15,9 +20,36 @@ import {
 } from './street/createFile.js';
 import type { CreationRequest } from './street/creationRequest.js';
 
-export interface CreationServiceOptions {
-  readonly workspaceApi: WorkspaceApi;
-  readonly uploadsApi: UploadTaskApi;
+const PREPARED_TOKEN_GUARD = Symbol('PreparedCreationGuard');
+
+/**
+ * Opaque capability token representing a validated creation request bound to one project and session.
+ * Cannot be forged or mutated outside `CreationService`, keeping `CreationRequest` private to `creation`.
+ */
+export class PreparedCreation {
+  readonly #project: ProjectRef;
+
+  constructor(guard: symbol, project: ProjectRef) {
+    if (guard !== PREPARED_TOKEN_GUARD) {
+      throw new Error('PreparedCreation can only be issued by CreationService.prepare().');
+    }
+    this.#project = project;
+    Object.freeze(this);
+  }
+
+  get project(): ProjectRef {
+    return this.#project;
+  }
+}
+
+interface PreparedPayload {
+  readonly project: ProjectRef;
+  readonly auth: AuthSessionContext;
+  readonly request: CreationRequest;
+}
+
+export interface CreateCreationServiceOptions {
+  readonly creationPort: WorkspaceCreationPort;
   readonly currentAuthContext: () => AuthSessionContext | null;
 }
 
@@ -31,12 +63,12 @@ export interface PrepareCreationOptions {
 }
 
 export type PrepareCreationResult =
-  | { readonly kind: 'ready'; readonly request: CreationRequest; readonly existingTargets: readonly string[] }
+  | { readonly kind: 'ready'; readonly prepared: PreparedCreation; readonly existingTargets: readonly string[] }
   | { readonly kind: 'invalid'; readonly error: string }
   | { readonly kind: 'staleContext'; readonly reason: string };
 
 export interface ExecuteCreationOptions {
-  readonly request: CreationRequest;
+  readonly prepared: PreparedCreation;
   readonly workspace: WorkspacePort;
   readonly auth: AuthSessionContext;
   readonly signal?: AbortSignal;
@@ -49,27 +81,38 @@ export type ExecuteCreationResult =
   | { readonly kind: 'stillRunning'; readonly taskId: string }
   | { readonly kind: 'staleContext'; readonly reason: string };
 
+export function createCreationService(options: CreateCreationServiceOptions): CreationService {
+  return new CreationService(options);
+}
+
 /**
  * Typed Creation module facade owning template loading, submission validation, embedded file encoding,
  * existing-target checks, platform creation, and post-create sync pull.
  * Binds prepare and execute strictly to the original [ProjectRef] and [AuthSessionContext].
  */
 export class CreationService {
-  constructor(private readonly options: CreationServiceOptions) {}
+  readonly #creationPort: WorkspaceCreationPort;
+  readonly #currentAuthContext: () => AuthSessionContext | null;
+  readonly #preparedPayloads = new WeakMap<PreparedCreation, PreparedPayload>();
+
+  constructor(options: CreateCreationServiceOptions) {
+    this.#creationPort = options.creationPort;
+    this.#currentAuthContext = options.currentAuthContext;
+  }
 
   async loadTemplates(project: ProjectRef, auth: AuthSessionContext): Promise<FileTemplate[]> {
-    this.assertAuthCurrent(project, auth);
-    return this.options.workspaceApi.templates(project.projectId);
+    this.#assertAuthCurrent(project, auth);
+    return this.#creationPort.listTemplates(project.projectId);
   }
 
   async prepare(input: PrepareCreationOptions): Promise<PrepareCreationResult> {
-    if (!this.isAuthValid(input.project, input.auth)) {
-      return { kind: 'staleContext', reason: 'Session changed before preparing creation.' };
+    if (!this.#isAuthValid(input.project, input.auth)) {
+      return Object.freeze({ kind: 'staleContext', reason: 'Session changed before preparing creation.' });
     }
 
     const validation = validateCreationSubmission(input.flows, input.dir, input.submission);
     if (!validation.ok) {
-      return { kind: 'invalid', error: validation.error };
+      return Object.freeze({ kind: 'invalid', error: validation.error });
     }
 
     let request: CreationRequest;
@@ -77,29 +120,49 @@ export class CreationService {
       const embeddedValues = withEmbeddedFiles(validation.flow.fields, validation.values);
       request = validation.flow.toRequest(input.dir, validation.name, embeddedValues);
     } catch (error) {
-      return { kind: 'invalid', error: error instanceof Error ? error.message : String(error) };
+      return Object.freeze({ kind: 'invalid', error: error instanceof Error ? error.message : String(error) });
     }
 
     let existing: string[] = [];
     if (input.checkExisting) {
-      existing = await existingTargets(request, this.options.workspaceApi, { projectId: input.project.projectId });
-      if (!this.isAuthValid(input.project, input.auth)) {
-        return { kind: 'staleContext', reason: 'Session changed while checking existing targets.' };
+      existing = await existingTargets(request, this.#creationPort, { projectId: input.project.projectId });
+      if (!this.#isAuthValid(input.project, input.auth)) {
+        return Object.freeze({ kind: 'staleContext', reason: 'Session changed while checking existing targets.' });
       }
     }
 
-    return { kind: 'ready', request, existingTargets: existing };
+    const prepared = new PreparedCreation(PREPARED_TOKEN_GUARD, input.project);
+    this.#preparedPayloads.set(prepared, {
+      project: input.project,
+      auth: input.auth,
+      request,
+    });
+
+    return Object.freeze({
+      kind: 'ready',
+      prepared,
+      existingTargets: Object.freeze([...existing]),
+    });
   }
 
   async execute(input: ExecuteCreationOptions): Promise<ExecuteCreationResult> {
-    if (!this.isAuthValid(input.workspace.project, input.auth)) {
-      return { kind: 'staleContext', reason: 'Session changed before executing creation.' };
+    const payload = this.#preparedPayloads.get(input.prepared);
+    if (!payload) {
+      throw new Error('PreparedCreation token was not issued by this CreationService.');
+    }
+    if (!projectRefsEqual(payload.project, input.workspace.project)) {
+      return Object.freeze({
+        kind: 'staleContext',
+        reason: 'Workspace project changed since preparing creation.',
+      });
+    }
+    if (payload.auth.epoch !== input.auth.epoch || !this.#isAuthValid(input.workspace.project, input.auth)) {
+      return Object.freeze({ kind: 'staleContext', reason: 'Session changed before executing creation.' });
     }
 
     const platformResult = await createOnPlatform(
-      input.request,
-      this.options.workspaceApi,
-      this.options.uploadsApi,
+      payload.request,
+      this.#creationPort,
       input.workspace,
       {
         signal: input.signal,
@@ -109,19 +172,23 @@ export class CreationService {
     );
 
     if (platformResult.kind === 'stillRunning') {
-      return platformResult;
+      return Object.freeze(platformResult);
     }
 
     const files = await pullCreated(platformResult.paths, input.workspace);
-    return { kind: 'created', paths: platformResult.paths, files };
+    return Object.freeze({
+      kind: 'created',
+      paths: Object.freeze([...platformResult.paths]),
+      files: Object.freeze(files),
+    });
   }
 
-  private isAuthValid(project: ProjectRef, expected: AuthSessionContext): boolean {
-    return isAuthContextValid(expected, this.options.currentAuthContext(), project);
+  #isAuthValid(project: ProjectRef, expected: AuthSessionContext): boolean {
+    return isAuthContextValid(expected, this.#currentAuthContext(), project);
   }
 
-  private assertAuthCurrent(project: ProjectRef, expected: AuthSessionContext): void {
-    if (!this.isAuthValid(project, expected)) {
+  #assertAuthCurrent(project: ProjectRef, expected: AuthSessionContext): void {
+    if (!this.#isAuthValid(project, expected)) {
       throw new Error('This creation workflow belongs to a previous session.');
     }
   }

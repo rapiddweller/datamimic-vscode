@@ -10,22 +10,17 @@ import { detectDelimiter } from '../src/core/creation/container/csvDelimiter.js'
 import { migrationFlows } from '../src/core/creation/container/migrationFlows.js';
 import { modelFlows, uploadNameProblem } from '../src/core/creation/container/modelFlows.js';
 import { templateFlows } from '../src/core/creation/container/templateFlows.js';
-import {
-  createOnPlatform,
-  embeddedProblem,
-  existingTargets,
-  pullCreated,
-  sourceProblem,
-  withEmbeddedFiles,
-} from '../src/core/creation/street/createFile.js';
-import { PlatformErrorCode, PlatformException, PlatformHttp } from '../src/core/platformHttp.js';
-import { SessionService } from '../src/core/sessionService.js';
+import { createOnPlatform, embeddedProblem, existingTargets, pullCreated, sourceProblem, withEmbeddedFiles } from '../src/core/creation/street/createFile.js';
+import { PlatformErrorCode, PlatformException } from '../src/core/platform/index.js';
+import { PlatformHttp } from '../src/core/platform/platformHttp.js';
+import { SessionService } from '../src/core/platform/sessionService.js';
 import { LocksApi } from '../src/core/workspace/locksApi.js';
 import { ProjectFolder } from '../src/core/workspace/projectFolder.js';
-import { UploadTaskApi } from '../src/core/workspace/uploadTaskApi.js';
 import { WorkspaceApi } from '../src/core/workspace/workspaceApi.js';
 import { WorkspaceSession } from '../src/core/workspace/workspaceSession.js';
 import { FakePlatform } from './fakePlatform.js';
+import { testTransport } from './testTransport.js';
+import { createWorkspaceCreationPort } from '../src/core/workspace/index.js';
 
 describe('File creation, model generation, and GWA/AMA migration', () => {
   let platform: FakePlatform;
@@ -69,15 +64,14 @@ describe('File creation, model generation, and GWA/AMA migration', () => {
     await sessions.login(platform.origin, platform.validEmail, platform.validPassword);
     const http = new PlatformHttp(sessions, 'create-client');
     const workspaceApi = new WorkspaceApi(http);
-    const uploadsApi = new UploadTaskApi(http);
+    const port = createWorkspaceCreationPort({ http });
     const folder = new ProjectFolder(path.join(tempRoot, 'proj'));
     const session = new WorkspaceSession(
       'p-create',
       folder,
       workspaceApi,
       new LocksApi(http),
-      sessions,
-      http.clientBindingId,
+      testTransport(sessions, http.clientBindingId),
       { hasUnsavedEdits: () => false, filesChanged: () => {} },
     );
 
@@ -87,7 +81,7 @@ describe('File creation, model generation, and GWA/AMA migration', () => {
       expect(flows.map((f) => f.label)).toEqual(['Model (.xml)', 'Ent Csv (.ent.csv)']);
 
       const req = flows[1].toRequest('data', 'users');
-      const res = await createOnPlatform(req, workspaceApi, uploadsApi, session);
+      const res = await createOnPlatform(req, port, session);
       expect(res).toEqual({ kind: 'created', paths: ['data/users.ent.csv'] });
 
       const pulled = await pullCreated(['data/users.ent.csv'], session);
@@ -95,7 +89,7 @@ describe('File creation, model generation, and GWA/AMA migration', () => {
       expect(fs.existsSync(pulled[0].local!)).toBe(true);
 
       // Creating again returns HTTP 412 FILE_DESTINATION_EXISTS
-      await expect(createOnPlatform(req, workspaceApi, uploadsApi, session)).rejects.toSatisfy(
+      await expect(createOnPlatform(req, port, session)).rejects.toSatisfy(
         (err: unknown) =>
           err instanceof PlatformException &&
           err.status === 412 &&
@@ -115,15 +109,14 @@ describe('File creation, model generation, and GWA/AMA migration', () => {
     await sessions.login(platform.origin, platform.validEmail, platform.validPassword);
     const http = new PlatformHttp(sessions, 'up-client');
     const workspaceApi = new WorkspaceApi(http);
-    const uploadsApi = new UploadTaskApi(http);
+    const port = createWorkspaceCreationPort({ http });
     const folder = new ProjectFolder(path.join(tempRoot, 'up-proj'));
     const session = new WorkspaceSession(
       'p-up',
       folder,
       workspaceApi,
       new LocksApi(http),
-      sessions,
-      http.clientBindingId,
+      testTransport(sessions, http.clientBindingId),
       { hasUnsavedEdits: () => false, filesChanged: () => {} },
     );
 
@@ -136,7 +129,7 @@ describe('File creation, model generation, and GWA/AMA migration', () => {
       const jsonFlows = modelFlows(jsonSource);
       const tplReq = jsonFlows[1].toRequest('models', 'orders');
       platform.failNextUploadPollCount = 2; // 2 transient 503s tolerated (< 5)
-      const jsonRes = await createOnPlatform(tplReq, workspaceApi, uploadsApi, session, {
+      const jsonRes = await createOnPlatform(tplReq, port, session, {
         pollIntervalMs: 10,
         deadlineMs: 5_000,
       });
@@ -164,10 +157,10 @@ describe('File creation, model generation, and GWA/AMA migration', () => {
         expect(Buffer.from(cfg.iniContentB64, 'base64').toString('utf8')).toBe('[ama]\nmode=test\n');
       }
 
-      const existing = await existingTargets(amaReq, workspaceApi, session);
+      const existing = await existingTargets(amaReq, port, session);
       expect(existing).toContain('template/old.xml');
 
-      const amaRes = await createOnPlatform(amaReq, workspaceApi, uploadsApi, session, {
+      const amaRes = await createOnPlatform(amaReq, port, session, {
         pollIntervalMs: 10,
         deadlineMs: 5_000,
       });
@@ -175,7 +168,7 @@ describe('File creation, model generation, and GWA/AMA migration', () => {
 
       // 409 UPLOAD_GENERATE_ALREADY_RUNNING
       platform.uploadAlreadyRunning = true;
-      await expect(createOnPlatform(amaReq, workspaceApi, uploadsApi, session)).rejects.toSatisfy(
+      await expect(createOnPlatform(amaReq, port, session)).rejects.toSatisfy(
         (err: unknown) =>
           err instanceof PlatformException &&
           err.status === 409 &&

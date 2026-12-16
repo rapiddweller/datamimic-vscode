@@ -4,7 +4,7 @@
 
 import * as vscode from 'vscode';
 import { PlatformOrigin, type PlatformUser } from '../core/platform/index.js';
-import type { AuthState } from './platformSessionAdapter.js';
+import type { AuthState } from '../core/platform/index.js';
 
 export interface AuthUiHost {
   readonly authState: AuthState;

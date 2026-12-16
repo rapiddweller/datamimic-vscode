@@ -4,7 +4,8 @@
 
 /**
  * Public entry point of the Creation core module.
- * Container flow definitions remain composed only at src/ide/creation/creationCommands.ts.
+ * Container flow definitions remain composed only at `src/ide/creation/creationCommands.ts`.
+ * Internal `CreationRequest`, `TemplateRequest`, and `UploadRequest` structures remain private behind `PreparedCreation`.
  */
 
 export { type CreationFlow, type Field } from './creationFlow.js';
@@ -14,10 +15,18 @@ export {
   validateCreationSubmission,
   type CreationSubmission,
 } from './creationMessages.js';
-export { CreationService } from './creationService.js';
+export {
+  createCreationService,
+  type CreationService,
+  type PreparedCreation,
+  type CreateCreationServiceOptions,
+  type ExecuteCreationOptions,
+  type ExecuteCreationResult,
+  type PrepareCreationOptions,
+  type PrepareCreationResult,
+} from './creationService.js';
 export {
   UploadFailedError,
-  embeddedProblem,
   sourceProblem,
   type CreatedFile,
 } from './street/createFile.js';

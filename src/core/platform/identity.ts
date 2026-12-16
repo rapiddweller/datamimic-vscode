@@ -4,7 +4,16 @@
 
 /** The platform's public origin. Cookie sessions accept unsafe requests only when they carry this exact Origin. */
 export class PlatformOrigin {
-  private constructor(public readonly value: string) {}
+  readonly #value: string;
+
+  private constructor(value: string) {
+    this.#value = value;
+    Object.freeze(this);
+  }
+
+  get value(): string {
+    return this.#value;
+  }
 
   static parse(raw: string): PlatformOrigin {
     const trimmed = raw.trim();
@@ -34,21 +43,21 @@ export class PlatformOrigin {
   }
 
   webSocketUrl(pathAndQuery: string): string {
-    const url = new URL(this.value);
+    const url = new URL(this.#value);
     const wsScheme = url.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${wsScheme}//${url.host}${pathAndQuery}`;
   }
 
   equals(other: PlatformOrigin | null | undefined): boolean {
-    return other !== null && other !== undefined && this.value === other.value;
+    return other !== null && other !== undefined && this.#value === other.value;
   }
 
   toString(): string {
-    return this.value;
+    return this.#value;
   }
 
   toJSON(): string {
-    return this.value;
+    return this.#value;
   }
 }
 
@@ -121,3 +130,16 @@ export function isAuthContextValid(
   }
   return expected.isCurrent();
 }
+
+export interface PlatformUser {
+  readonly id: number;
+  readonly email: string;
+  readonly first_name?: string | null;
+  readonly last_name?: string | null;
+}
+
+/** Canonical immutable authentication state shared across IDE adapters without cross-adapter coupling. */
+export type AuthState =
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'signedOut' }
+  | { readonly kind: 'signedIn'; readonly origin: PlatformOrigin; readonly user: PlatformUser };

@@ -3,17 +3,14 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { sleep } from '../src/core/asyncUtils.js';
+import { sleep, PlatformErrorCode, PlatformException } from '../src/core/platform/index.js';
 import { DocumentUris, LspApi } from '../src/core/lsp/hostedLsp.js';
-import {
-  LspFrameParser,
-  frameLspMessage,
-  openLspStreamBridge,
-} from '../src/core/lsp/lspStreamBridge.js';
+import { LspFrameParser, frameLspMessage, openLspStreamBridge } from '../src/core/lsp/lspStreamBridge.js';
 import { Reconnector } from '../src/core/lsp/reconnector.js';
-import { PlatformErrorCode, PlatformException, PlatformHttp } from '../src/core/platformHttp.js';
-import { SessionService } from '../src/core/sessionService.js';
+import { PlatformHttp } from '../src/core/platform/platformHttp.js';
+import { SessionService } from '../src/core/platform/sessionService.js';
 import { FakePlatform, waitFor } from './fakePlatform.js';
+import { testTransport } from './testTransport.js';
 
 describe('Hosted LSP URIs, init, WebSocket stream bridge, and Reconnector', () => {
   let platform: FakePlatform;
@@ -66,8 +63,7 @@ describe('Hosted LSP URIs, init, WebSocket stream bridge, and Reconnector', () =
       const links: string[] = [];
 
       const bridge = await openLspStreamBridge({
-        sessions,
-        clientBindingId: 'lsp-client-1',
+        transport: testTransport(sessions, 'lsp-client-1'),
         projectId: 'p-lsp',
         onRejected: () => {
           rejected = true;
@@ -120,8 +116,7 @@ describe('Hosted LSP URIs, init, WebSocket stream bridge, and Reconnector', () =
     let rejected = false;
     await expect(
       openLspStreamBridge({
-        sessions,
-        clientBindingId: 'b1',
+        transport: testTransport(sessions, 'b1'),
         projectId: 'p-lsp2',
         onRejected: () => {
           rejected = true;
@@ -133,8 +128,7 @@ describe('Hosted LSP URIs, init, WebSocket stream bridge, and Reconnector', () =
     platform.nextLspHandshakeStatus = 401;
     await expect(
       openLspStreamBridge({
-        sessions,
-        clientBindingId: 'b1',
+        transport: testTransport(sessions, 'b1'),
         projectId: 'p-lsp2',
         onRejected: () => {},
       }),

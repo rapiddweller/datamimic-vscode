@@ -27,37 +27,42 @@ interface ModuleSpec {
  */
 const MODULE_CONTRACT: Readonly<Record<ModuleName, ModuleSpec>> = {
   platform: {
-    owner: 'SessionService / PlatformSessionAdapter',
+    owner: 'createPlatformRuntime',
     entry: 'src/core/platform/index.ts',
     allowedDependencies: [],
     publicExports: [
-      'AccountApi',
+      'AsyncMutex',
       'AuthSessionContext',
+      'AuthState',
       'CancellationError',
-      'EMPTY_BODY',
+      'CreatePlatformRuntimeOptions',
+      'HttpMethod',
       'NATIVE_CALLBACK_AUTHORITY',
       'NATIVE_CALLBACK_PATH',
       'OAuthGrant',
+      'PlatformAuthController',
       'PlatformErrorCode',
       'PlatformException',
-      'PlatformHeader',
-      'PlatformHttp',
+      'PlatformHttpClient',
+      'PlatformHttpResponse',
       'PlatformOrigin',
       'PlatformProject',
+      'PlatformProtocolHeader',
+      'PlatformProtocolHeaderName',
+      'PlatformRequestBody',
+      'PlatformRuntime',
       'PlatformSessionFence',
       'PlatformSocketHandle',
-      'PlatformTransportPort',
+      'PlatformTransport',
       'PlatformUser',
       'ProjectRef',
-      'ProjectsApi',
       'SessionExpiredException',
-      'SessionService',
       'SessionStorage',
       'buildNativeOAuthRedirectUri',
       'buildOAuthAuthorizationUrl',
-      'createFeatureTransport',
       'createOAuthState',
       'createPkcePair',
+      'createPlatformRuntime',
       'createProjectRef',
       'encodePath',
       'encodeQueryValue',
@@ -69,13 +74,18 @@ const MODULE_CONTRACT: Readonly<Record<ModuleName, ModuleSpec>> = {
       'expectRecord',
       'expectString',
       'isAuthContextValid',
+      'isProcessAlive',
       'isTransientError',
       'parsePlatformInstant',
       'parseProjectId',
       'projectRefsEqual',
       'registerOAuthClient',
+      'safeRmdir',
+      'safeUnlink',
+      'sleep',
+      'writeAtomically',
     ],
-    forbiddenSignatureTypes: ['IncomingHttpHeaders'],
+    forbiddenSignatureTypes: ['IncomingHttpHeaders', 'SessionService', 'StoredSession', 'PlatformHttp', 'AccountApi', 'ProjectsApi'],
   },
   workspace: {
     owner: 'WorkspaceManager / WorkspaceSession',
@@ -83,43 +93,52 @@ const MODULE_CONTRACT: Readonly<Record<ModuleName, ModuleSpec>> = {
     allowedDependencies: ['platform'],
     publicExports: [
       'ConnectedWorkspace',
+      'CreateWorkspaceManagerOptions',
       'DetectedProjectFolder',
       'DocumentRef',
       'EditorSavePort',
+      'FileEvent',
       'FileNotice',
+      'FileResolution',
+      'FileState',
       'FileTemplate',
+      'FlushOptions',
+      'FlushResult',
       'FolderIdentity',
       'FolderInUseError',
+      'LocalEditor',
       'LockProjection',
-      'LocksApi',
       'OwnerRelation',
-      'ProjectFolder',
+      'PreparedProjectFolder',
       'StreamState',
       'SyncIssue',
       'SyncedFileRef',
       'UploadFailure',
       'UploadFileType',
-      'UploadTaskApi',
-      'WorkspaceApi',
+      'UploadStatus',
+      'WorkspaceCreationPort',
       'WorkspaceManager',
+      'WorkspacePathMapper',
       'WorkspacePort',
-      'WorkspaceSession',
       'WorkspaceState',
       'WorkspaceUpdate',
+      'createWorkspaceCreationPort',
+      'createWorkspaceManager',
       'parseProjectPath',
     ],
-    forbiddenSignatureTypes: ['FileBases', 'FileSaver', 'LockService', 'ProjectSync', 'WorkspaceEventStream'],
+    forbiddenSignatureTypes: ['FileBases', 'FileSaver', 'LockService', 'ProjectSync', 'WorkspaceEventStream', 'WorkspaceSession', 'ProjectFolder', 'WorkspaceApi', 'LocksApi', 'UploadTaskApi'],
   },
   generation: {
     owner: 'GenerationService / GenerationRunRegistry',
     entry: 'src/core/generation/index.ts',
     allowedDependencies: ['platform', 'workspace'],
     publicExports: [
+      'CreateGenerationServiceOptions',
       'EMPTY_COMMENT',
       'GenerationPanelMessage',
-      'GenerationRunRegistry',
       'GenerationService',
       'GenerationSnapshot',
+      'GenerationStartOptions',
       'GenerationTask',
       'MAX_COMMENT_LENGTH',
       'OPERATE_FORMATS',
@@ -130,40 +149,43 @@ const MODULE_CONTRACT: Readonly<Record<ModuleName, ModuleSpec>> = {
       'TASK_TYPES',
       'TaskArtifact',
       'TaskComment',
-      'TaskLog',
-      'TaskObservation',
       'TaskStatus',
       'TaskType',
       'artifactSaveTarget',
       'artifactTarget',
+      'createGenerationService',
       'decodeGenerationPanelMessage',
       'decodeOperatePanelMessage',
       'describeSyncIssues',
       'isSucceededStatus',
       'isTerminalStatus',
-      'isValidArtifactPath',
       'operateCommand',
       'operateFormatOf',
       'renderOperateResponse',
       'runRefKey',
-      'startGeneration',
     ],
-    forbiddenSignatureTypes: ['GenerationRun'],
+    forbiddenSignatureTypes: ['GenerationRun', 'GenerationRunRegistry', 'GenerationApi'],
   },
   creation: {
     owner: 'CreationService',
     entry: 'src/core/creation/index.ts',
     allowedDependencies: ['platform', 'workspace'],
     publicExports: [
+      'CreateCreationServiceOptions',
       'CreatedFile',
       'CreationFlow',
       'CreationService',
       'CreationSubmission',
+      'ExecuteCreationOptions',
+      'ExecuteCreationResult',
       'Field',
+      'PrepareCreationOptions',
+      'PrepareCreationResult',
+      'PreparedCreation',
       'UploadFailedError',
+      'createCreationService',
       'decodeCreationPanelMessage',
       'describeCreationFlow',
-      'embeddedProblem',
       'sourceProblem',
       'validateCreationSubmission',
     ],
@@ -174,17 +196,17 @@ const MODULE_CONTRACT: Readonly<Record<ModuleName, ModuleSpec>> = {
     entry: 'src/core/lsp/index.ts',
     allowedDependencies: ['platform', 'workspace'],
     publicExports: [
-      'DocumentUris',
-      'LspApi',
       'LspClientHost',
       'LspClientSession',
       'LspPathMapper',
       'LspService',
+      'LspServiceOptions',
       'LspState',
       'LspStatus',
       'LspTarget',
+      'createLspService',
     ],
-    forbiddenSignatureTypes: ['LspStreamBridge', 'Reconnector'],
+    forbiddenSignatureTypes: ['LspStreamBridge', 'Reconnector', 'LspApi'],
   },
   mcp: {
     owner: 'McpService',
@@ -201,11 +223,6 @@ const MODULE_CONTRACT: Readonly<Record<ModuleName, ModuleSpec>> = {
   },
 };
 
-const SHARED_CORE_UTILS = new Set([
-  'src/core/asyncUtils.ts',
-  'src/core/fsUtils.ts',
-]);
-
 function normalizeRel(filePath: string): string {
   return path.relative(ROOT, path.resolve(filePath)).replace(/\\/g, '/');
 }
@@ -214,19 +231,7 @@ function ownerModuleOf(relPath: string): ModuleName | null {
   if (!relPath.startsWith('src/core/')) {
     return null;
   }
-  if (SHARED_CORE_UTILS.has(relPath)) {
-    return null;
-  }
   const rest = relPath.slice('src/core/'.length);
-  if (
-    rest.startsWith('platform/') ||
-    rest === 'platformHttp.ts' ||
-    rest === 'platformTime.ts' ||
-    rest === 'projectsApi.ts' ||
-    rest === 'sessionService.ts'
-  ) {
-    return 'platform';
-  }
   const slash = rest.indexOf('/');
   if (slash < 0) {
     return null;
@@ -356,16 +361,8 @@ function analyzeArchitecture(overlays: ReadonlyMap<string, string> = new Map()):
     const deps: string[] = [];
     runtimeEdges.set(fromRel, deps);
 
-    const COMPOSITION_ONLY_PLATFORM_EXPORTS = new Set([
-      'PlatformHttp',
-      'SessionService',
-      'createFeatureTransport',
-      'PlatformTransportPort',
-    ]);
-    const COMPOSITION_PLATFORM_CONSUMERS = new Set([
-      'src/ide/composition.ts',
-      'src/ide/platformSessionAdapter.ts',
-    ]);
+    const COMPOSITION_ONLY_PLATFORM_EXPORTS = new Set(['createPlatformRuntime']);
+    const COMPOSITION_PLATFORM_CONSUMERS = new Set(['src/ide/composition.ts']);
 
     for (const stmt of sf.statements) {
       if (
@@ -506,6 +503,17 @@ function analyzeArchitecture(overlays: ReadonlyMap<string, string> = new Map()):
       );
     }
 
+    for (const stmt of sf.statements) {
+      if (!ts.isExportDeclaration(stmt) || stmt.isTypeOnly || !stmt.exportClause || !ts.isNamedExports(stmt.exportClause)) {
+        continue;
+      }
+      for (const el of stmt.exportClause.elements) {
+        if (!el.isTypeOnly && /^[A-Z].*(Service|Manager|Api|Registry|Session)$/.test(el.name.text)) {
+          violations.push(`${spec.entry} must export "${el.name.text}" as a type and construct it in a factory`);
+        }
+      }
+    }
+
     for (const exp of checker.getExportsOfModule(sym)) {
       const referencedNames = new Set<string>();
       const visitedTypes = new Set<ts.Type>();
@@ -644,13 +652,13 @@ describe('Architecture dependency rules (TypeScript compiler API)', () => {
     const dynamicVscode = analyzeArchitecture(
       new Map([
         [
-          'src/core/asyncUtils.ts',
-          fs.readFileSync(path.join(ROOT, 'src/core/asyncUtils.ts'), 'utf8') +
+          'src/core/platform/asyncUtils.ts',
+          fs.readFileSync(path.join(ROOT, 'src/core/platform/asyncUtils.ts'), 'utf8') +
             `\nexport function loadEditorForProbe() { return import('vscode'); }\n`,
         ],
       ]),
     );
-    expect(dynamicVscode.some((v) => v.includes('src/core/asyncUtils.ts must not import vscode'))).toBe(true);
+    expect(dynamicVscode.some((v) => v.includes('src/core/platform/asyncUtils.ts must not import vscode'))).toBe(true);
 
     const dynamicIde = analyzeArchitecture(
       new Map([
@@ -666,8 +674,8 @@ describe('Architecture dependency rules (TypeScript compiler API)', () => {
     const dynamicNode = analyzeArchitecture(
       new Map([
         [
-          'src/core/asyncUtils.ts',
-          fs.readFileSync(path.join(ROOT, 'src/core/asyncUtils.ts'), 'utf8') +
+          'src/core/platform/asyncUtils.ts',
+          fs.readFileSync(path.join(ROOT, 'src/core/platform/asyncUtils.ts'), 'utf8') +
             `\nexport function loadFsForProbe() { return import('node:fs'); }\n`,
         ],
       ]),
@@ -692,11 +700,11 @@ describe('Architecture dependency rules (TypeScript compiler API)', () => {
       new Map([
         [
           'src/ide/badUi.ts',
-          `import { createFeatureTransport } from '../core/platform/index.js';\nimport { createModelFlow } from '../core/creation/container/modelFlows.js';\nvoid createFeatureTransport;\nvoid createModelFlow;\n`,
+          `import { createPlatformRuntime } from '../core/platform/index.js';\nimport { createModelFlow } from '../core/creation/container/modelFlows.js';\nvoid createPlatformRuntime;\nvoid createModelFlow;\n`,
         ],
       ]),
     );
-    expect(badUiConsumer.some((v) => v.includes('must not import composition-only capability createFeatureTransport'))).toBe(
+    expect(badUiConsumer.some((v) => v.includes('must not import composition-only capability createPlatformRuntime'))).toBe(
       true,
     );
     expect(badUiConsumer.some((v) => v.includes('forbidden deep import into creation'))).toBe(true);

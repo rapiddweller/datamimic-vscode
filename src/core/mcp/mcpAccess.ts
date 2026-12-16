@@ -5,13 +5,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { sleep } from '../asyncUtils.js';
-import { isProcessAlive } from '../fsUtils.js';
 import {
   PlatformErrorCode,
   PlatformException,
-  PlatformHeader,
-  type PlatformHttp,
+  type PlatformHttpClient,
+  isProcessAlive,
+  sleep,
   type PlatformOrigin,
   type PlatformUser,
   encodePath,
@@ -131,7 +130,7 @@ export class McpCredentialLock {
 }
 
 export class ProjectTokensApi {
-  constructor(private readonly http: PlatformHttp) {}
+  constructor(private readonly http: PlatformHttpClient) {}
 
   boundTo(origin: PlatformOrigin): ProjectTokensApi {
     return new ProjectTokensApi(this.http.pinnedTo(origin));
@@ -287,8 +286,8 @@ export class McpAccess {
       const server: McpServerConfig = {
         url: `${origin.value}/api/v2/mcp/projects/${encodeQueryValue(projectId)}`,
         headers: {
-          [PlatformHeader.AUTHORIZATION]: `Bearer ${credential.secret}`,
-          [PlatformHeader.CLIENT_BINDING]: `dm-agent-${key.slice(0, 32)}`,
+          Authorization: `Bearer ${credential.secret}`,
+          'X-DATAMIMIC-Client-Binding': `dm-agent-${key.slice(0, 32)}`,
         },
         expiresAt: parsePlatformInstant(credential.expirationDate),
       };

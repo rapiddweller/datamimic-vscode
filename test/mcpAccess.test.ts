@@ -6,15 +6,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import {
-  MCP_RENEWAL_MARGIN_MS,
-  McpAccess,
-  McpCredentialLock,
-  McpRenewalSchedule,
-  ProjectTokensApi,
-} from '../src/core/mcp/mcpAccess.js';
-import { PlatformHttp } from '../src/core/platformHttp.js';
-import { SessionService } from '../src/core/sessionService.js';
+import { MCP_RENEWAL_MARGIN_MS, McpAccess, McpCredentialLock, McpRenewalSchedule, ProjectTokensApi } from '../src/core/mcp/mcpAccess.js';
+import { PlatformHttp } from '../src/core/platform/platformHttp.js';
+import { SessionService } from '../src/core/platform/sessionService.js';
 import { FakePlatform } from './fakePlatform.js';
 
 describe('Project-scoped MCP token lifecycle and renewal schedule', () => {

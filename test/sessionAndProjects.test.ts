@@ -3,27 +3,10 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import {
-  AccountApi,
-  PlatformErrorCode,
-  PlatformException,
-  PlatformOrigin,
-  ProjectsApi,
-  SessionExpiredException,
-  SessionService,
-  buildNativeOAuthRedirectUri,
-  buildOAuthAuthorizationUrl,
-  createFeatureTransport,
-  createOAuthState,
-  createPkcePair,
-  createProjectRef,
-  exchangeOAuthCode,
-  registerOAuthClient,
-  parseProjectId,
-  projectRefsEqual,
-} from '../src/core/platform/index.js';
-import { PlatformHttp } from '../src/core/platformHttp.js';
-import { parsePlatformInstant } from '../src/core/platformTime.js';
+import { AccountApi, SessionService } from '../src/core/platform/sessionService.js';
+import { PlatformErrorCode, PlatformException, PlatformOrigin, SessionExpiredException, buildNativeOAuthRedirectUri, buildOAuthAuthorizationUrl, createOAuthState, createPkcePair, createProjectRef, exchangeOAuthCode, registerOAuthClient, parseProjectId, projectRefsEqual, parsePlatformInstant } from '../src/core/platform/index.js';
+import { ProjectsApi } from '../src/core/platform/projectsApi.js';
+import { PlatformHttp } from '../src/core/platform/platformHttp.js';
 import { FakePlatform } from './fakePlatform.js';
 
 describe('Session, Origin, and Projects API', () => {
@@ -154,7 +137,7 @@ describe('Session, Origin, and Projects API', () => {
       expect(JSON.stringify(ctx1)).not.toContain(firstSession.sessionId);
     }
 
-    const transport = createFeatureTransport(new PlatformHttp(sessions, 'binding-ctx'));
+    const transport = new PlatformHttp(sessions, 'binding-ctx');
     const pinned1 = transport.forContext(ctx1);
     expect((await new AccountApi(pinned1).me()).email).toBe(platform.validEmail);
 
