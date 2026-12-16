@@ -407,8 +407,7 @@ export class PlatformHttp implements PlatformHttpClient {
   }
 
   assertCurrentSession(): void {
-    const current = this.#sessions.current();
-    if (this.#pinnedSession && !sessionsEqual(current, this.#pinnedSession)) {
+    if (this.#pinnedSession && !this.#sessions.isSameSignIn(this.#pinnedSession)) {
       throw new SessionExpiredException();
     }
   }
@@ -424,7 +423,7 @@ export class PlatformHttp implements PlatformHttpClient {
     if (!session) {
       throw new SessionExpiredException();
     }
-    if (this.#pinnedSession && !sessionsEqual(session, this.#pinnedSession)) {
+    if (this.#pinnedSession && !this.#sessions.isSameSignIn(this.#pinnedSession)) {
       throw new SessionExpiredException();
     }
     if (this.#boundOrigin && !session.origin.equals(this.#boundOrigin)) {
@@ -491,7 +490,7 @@ export class PlatformHttp implements PlatformHttpClient {
     if (!session) {
       throw new SessionExpiredException();
     }
-    if (this.#pinnedSession && !sessionsEqual(session, this.#pinnedSession)) {
+    if (this.#pinnedSession && !this.#sessions.isSameSignIn(this.#pinnedSession)) {
       throw new SessionExpiredException();
     }
     if (this.#boundOrigin && !session.origin.equals(this.#boundOrigin)) {

@@ -227,6 +227,9 @@ describe('Session, Origin, and Projects API', () => {
     const me = await new AccountApi(http).me();
     expect(me.email).toBe(platform.validEmail);
 
+    const context = sessions.currentContext()!;
+    const pinned = http.forContext(context);
+
     // Expire only the access token -> concurrent requests trigger one refresh rotation
     platform.activeOAuthTokens.clear();
     const [me1, me2] = await Promise.all([new AccountApi(http).me(), new AccountApi(http).me()]);
@@ -241,9 +244,99 @@ describe('Session, Origin, and Projects API', () => {
       expect(refreshedSession.refreshToken).toBeDefined();
     }
 
+    // A token refresh is the same sign-in: contexts and pinned clients stay usable
+    expect(context.isCurrent()).toBe(true);
+    expect(sessions.currentContext()!.epoch).toBe(context.epoch);
+    expect((await new AccountApi(pinned).me()).email).toBe(platform.validEmail);
+
     const revoked = await sessions.logout();
     expect(revoked).toBe(true);
     expect(sessions.current()).toBeNull();
+    expect(context.isCurrent()).toBe(false);
+    await expect(new AccountApi(pinned).me()).rejects.toBeInstanceOf(SessionExpiredException);
     expect(platform.revokedOAuthTokens.size).toBeGreaterThan(0);
   });
 });
+
+describe('Session changes during a token refresh', () => {
+  const origin = PlatformOrigin.parse('https://platform.example.com');
+  const grant = (name: string) => ({ accessToken: name, refreshToken: `refresh-${name}`, clientId: 'client' });
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
+  const realFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  /** Starts a refresh of session A, then runs [change] while storage writes are held back. */
+  async function refreshDuring(change: (sessions: SessionService) => Promise<unknown>, refreshStatus = 200) {
+    let stored: string | undefined;
+    let hold = false;
+    const writes: Array<() => void> = [];
+    const revoked: string[] = [];
+    const sessions = new SessionService({
+      load: () => undefined,
+      save: async (value) => {
+        if (hold) {
+          await new Promise<void>((resolve) => writes.push(resolve));
+        }
+        stored = value;
+      },
+    });
+    await sessions.initialize();
+    await sessions.loginWithOAuth(origin, grant('A'));
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      if (String(url).includes('/token')) {
+        await answered;
+        const body = { access_token: 'A2', refresh_token: 'refresh-A2', token_type: 'bearer', expires_in: 3600 };
+        return new Response(JSON.stringify(body), { status: refreshStatus });
+      }
+      revoked.push(String(init?.body));
+      return new Response('{}');
+    }) as typeof fetch;
+
+    const refreshing = sessions.refresh(sessions.current()!);
+    hold = true;
+    const changing = change(sessions);
+    await tick();
+    answer();
+    await tick();
+    hold = false;
+    writes.forEach((release) => release());
+    const [refreshed] = await Promise.all([refreshing, changing]);
+
+    const current = sessions.current();
+    return {
+      refreshed,
+      active: current?.kind === 'oauth' ? current.accessToken : current,
+      stored: stored ?? null,
+      revoked: revoked.join(' '),
+    };
+  }
+
+  it('keeps a newer sign-in and revokes the discarded tokens', async () => {
+    const result = await refreshDuring((sessions) => sessions.loginWithOAuth(origin, grant('B')));
+    expect(result.active).toBe('B');
+    expect(result.stored).not.toContain('A2');
+    expect(result.refreshed).toBeNull();
+    expect(result.revoked).toContain('refresh-A2');
+  });
+
+  it.each([
+    ['sign-out', (sessions: SessionService) => sessions.logout()],
+    ['expiry', (sessions: SessionService) => sessions.expire(sessions.current()!)],
+  ])('stays signed out after %s', async (_name, change) => {
+    const result = await refreshDuring(change);
+    expect(result.active).toBeNull();
+    expect(result.stored).toBeNull();
+    expect(result.revoked).toContain('refresh-A2');
+  });
+
+  it('keeps a newer sign-in when the old refresh fails', async () => {
+    const result = await refreshDuring((sessions) => sessions.loginWithOAuth(origin, grant('B')), 400);
+    expect(result.active).toBe('B');
+    expect(result.stored).toContain('"B"');
+  });
+});
+

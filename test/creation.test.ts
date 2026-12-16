@@ -20,6 +20,7 @@ import { WorkspaceApi } from '../src/core/workspace/workspaceApi.js';
 import { WorkspaceSession } from '../src/core/workspace/workspaceSession.js';
 import { FakePlatform } from './fakePlatform.js';
 import { testTransport } from './testTransport.js';
+import { SessionExpiredException } from '../src/core/platform/index.js';
 import { createWorkspaceCreationPort } from '../src/core/workspace/index.js';
 
 describe('File creation, model generation, and GWA/AMA migration', () => {
@@ -35,6 +36,23 @@ describe('File creation, model generation, and GWA/AMA migration', () => {
   afterEach(async () => {
     await platform.stop();
     fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  it('limits a creation port to the sign-in that it was bound to', async () => {
+    platform.addProject('p-bound', 'Bound');
+    const sessions = new SessionService({ load: () => undefined, save: () => {} });
+    await sessions.initialize();
+    await sessions.login(platform.origin, platform.validEmail, platform.validPassword);
+    const port = createWorkspaceCreationPort(testTransport(sessions, 'bound-client'));
+    const bound = port.forContext(sessions.currentContext()!);
+    await expect(bound.listTemplates('p-bound')).resolves.toBeDefined();
+
+    await sessions.login(platform.origin, platform.validEmail, platform.validPassword);
+
+    await expect(bound.listTemplates('p-bound')).rejects.toBeInstanceOf(SessionExpiredException);
+    await expect(bound.createFromTemplate('p-bound', 'data', 'users', '.xml')).rejects.toBeInstanceOf(
+      SessionExpiredException,
+    );
   });
 
   it('detects CSV delimiters accurately with quote awareness and platform tie-break order', () => {

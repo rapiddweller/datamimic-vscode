@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 import type WebSocket from 'ws';
+import { AsyncMutex } from './asyncUtils.js';
 import { PlatformErrorCode, PlatformException, SessionExpiredException } from './errors.js';
 import { type AuthSessionContext, PlatformOrigin, type PlatformUser } from './identity.js';
 import {
@@ -103,7 +104,14 @@ export class SessionService {
   readonly #onExpired: () => void;
   #loaded = false;
   #cached: StoredSession | null = null;
+  /** Advances on sign-in, sign-out, and expiry. A token refresh keeps it. */
   #epoch = 0;
+  /**
+   * Makes each session change check and save as one step. Without it, a slow save lets an older change
+   * overwrite a newer one. Never hold it across a server request or a sign-in confirmation.
+   */
+  readonly #changes = new AsyncMutex();
+  readonly #signInEpochs = new WeakMap<StoredSession, number>();
   #refreshInFlight: { target: StoredSession; promise: Promise<StoredSession | null> } | null = null;
 
   constructor(storage: SessionStorage, onExpired: () => void = () => {}) {
@@ -113,16 +121,19 @@ export class SessionService {
 
   /** Loads the stored session from secure storage into memory. */
   async initialize(): Promise<StoredSession | null> {
-    if (this.#loaded) {
+    return this.#changes.runExclusive(async () => {
+      if (this.#loaded) {
+        return this.#cached;
+      }
+      const raw = await this.#storage.load();
+      this.#cached = decodeStoredSession(raw);
+      if (this.#cached) {
+        this.#epoch += 1;
+        this.#signInEpochs.set(this.#cached, this.#epoch);
+      }
+      this.#loaded = true;
       return this.#cached;
-    }
-    const raw = await this.#storage.load();
-    this.#cached = decodeStoredSession(raw);
-    if (this.#cached) {
-      this.#epoch += 1;
-    }
-    this.#loaded = true;
-    return this.#cached;
+    });
   }
 
   /** Synchronously returns the currently loaded session. Call initialize() once at startup. */
@@ -137,7 +148,7 @@ export class SessionService {
       return null;
     }
     const boundEpoch = this.#epoch;
-    const isCurrent = (): boolean => this.#epoch === boundEpoch && sessionsEqual(this.#cached, session);
+    const isCurrent = (): boolean => this.#epoch === boundEpoch;
     return Object.freeze({
       epoch: boundEpoch,
       origin: session.origin,
@@ -153,10 +164,21 @@ export class SessionService {
     });
   }
 
-  async #store(session: StoredSession | null): Promise<void> {
+  /** True while the sign-in that produced [session] is active, also after its tokens rotate. */
+  isSameSignIn(session: StoredSession): boolean {
+    return this.#cached !== null && this.#signInEpochs.get(session) === this.#epoch;
+  }
+
+  /** Call only while holding [#changes]. */
+  async #store(session: StoredSession | null, rotated = false): Promise<void> {
     const serialized = session ? JSON.stringify(serializeSession(session)) : undefined;
     await this.#storage.save(serialized);
-    this.#epoch += 1;
+    if (!rotated) {
+      this.#epoch += 1;
+    }
+    if (session) {
+      this.#signInEpochs.set(session, this.#epoch);
+    }
     this.#cached = session;
     this.#loaded = true;
   }
@@ -166,16 +188,21 @@ export class SessionService {
    * with an older session cannot cancel a newer sign-in.
    */
   async expire(rejected: StoredSession): Promise<void> {
-    if (!sessionsEqual(this.#cached, rejected)) {
-      return;
+    const expired = await this.#changes.runExclusive(async () => {
+      if (!sessionsEqual(this.#cached, rejected)) {
+        return false;
+      }
+      await this.#store(null);
+      return true;
+    });
+    if (expired) {
+      this.#onExpired();
     }
-    await this.#store(null);
-    this.#onExpired();
   }
 
-  /** Runs [action] only while [expected] is still the active credential. */
+  /** Runs [action] only while the sign-in of [expected] is still active. */
   publishIfCurrent(expected: StoredSession, action: () => void): boolean {
-    if (!sessionsEqual(this.#cached, expected)) {
+    if (!this.isSameSignIn(expected)) {
       return false;
     }
     action();
@@ -251,6 +278,10 @@ export class SessionService {
     if (this.#refreshInFlight && sessionsEqual(this.#refreshInFlight.target, rejected)) {
       return this.#refreshInFlight.promise;
     }
+    // A request can fail with the old token after another request already rotated it.
+    if (this.isSameSignIn(rejected) && !sessionsEqual(this.#cached, rejected)) {
+      return this.#cached;
+    }
     if (!sessionsEqual(this.#cached, rejected) || rejected.kind !== 'oauth' || !rejected.refreshToken) {
       return null;
     }
@@ -258,9 +289,6 @@ export class SessionService {
     const promise = (async (): Promise<StoredSession | null> => {
       try {
         const grant = await refreshOAuthGrant(rejected.origin, rejected.clientId, refreshToken);
-        if (!sessionsEqual(this.#cached, rejected)) {
-          return null;
-        }
         const next: StoredSession = Object.freeze({
           kind: 'oauth',
           origin: rejected.origin,
@@ -269,7 +297,18 @@ export class SessionService {
           clientId: rejected.clientId,
           expiresAt: grant.expiresAt,
         });
-        await this.#store(next);
+        const saved = await this.#changes.runExclusive(async () => {
+          if (!sessionsEqual(this.#cached, rejected)) {
+            return false;
+          }
+          await this.#store(next, true);
+          return true;
+        });
+        if (!saved) {
+          // The sign-in ended or changed during the refresh. Nothing may use the new tokens.
+          await this.#revoke(next);
+          return null;
+        }
         return next;
       } catch {
         await this.expire(rejected);
@@ -288,7 +327,6 @@ export class SessionService {
     session: StoredSession,
     beforeReplace?: () => Promise<void> | void,
   ): Promise<StoredSession> {
-    const previous = this.current();
     try {
       if (beforeReplace) {
         await beforeReplace();
@@ -298,7 +336,11 @@ export class SessionService {
       throw error;
     }
 
-    await this.#store(session);
+    const previous = await this.#changes.runExclusive(async () => {
+      const replaced = this.#cached;
+      await this.#store(session);
+      return replaced;
+    });
     if (previous) {
       await this.#revoke(previous);
     }
@@ -307,12 +349,14 @@ export class SessionService {
 
   /** Signs out and attempts server-side session revocation. Returns false if revocation failed. */
   async logout(): Promise<boolean> {
-    const session = this.current();
-    if (!session) {
-      return true;
-    }
-    await this.#store(null);
-    return this.#revoke(session);
+    const session = await this.#changes.runExclusive(async () => {
+      const ended = this.#cached;
+      if (ended) {
+        await this.#store(null);
+      }
+      return ended;
+    });
+    return session ? this.#revoke(session) : true;
   }
 
   async #revoke(session: StoredSession): Promise<boolean> {
