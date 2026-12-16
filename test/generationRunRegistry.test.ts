@@ -187,16 +187,15 @@ describe('GenerationRunRegistry: one observation owner per run', () => {
     registry.dispose();
   });
 
-  it('only an explicit stop requests a platform stop', async () => {
+  it('unsubscribing or disposing observation never requests a platform stop', async () => {
     const { api, calls } = stubApi({ observe: () => ({ kind: 'known', status: 'RUNNING' }) });
     const registry = new GenerationRunRegistry({ api, pollIntervalMs: POLL_MS });
     const run = registry.observe(ref(ORIGIN_A, 'p-1', 't-1'));
     const release = run.subscribe(() => {});
-    await run.stop();
-    expect(calls.stop).toEqual(['t-1']);
     release();
-    expect(calls.stop).toEqual(['t-1']);
+    expect(calls.stop).toEqual([]);
     registry.dispose();
+    expect(calls.stop).toEqual([]);
   });
 
   it('reports unavailable and unknown states without inferring success', async () => {

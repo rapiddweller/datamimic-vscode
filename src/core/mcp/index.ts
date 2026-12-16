@@ -10,9 +10,6 @@
 export {
   McpService,
   createMcpService,
-  type CreateMcpServiceOptions,
-  type McpDefinition,
-  type McpServiceOptions,
   type McpSettings,
   type McpTarget,
 } from './mcpService.js';
