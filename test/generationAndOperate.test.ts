@@ -103,20 +103,20 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
     expect(snap2.previews[1].kind).toBe('text');
     expect(snap2.previews[2].kind).toBe('text');
 
-    const artifacts = await run.artifacts();
+    const artifacts = await api.artifacts('p-gen', dispatch.taskId);
     expect(artifacts).toEqual([{ path: 'xml/order 1.xml', size: '15 B' }]);
 
     // Download nested artifact & ZIP
     const chunks: Buffer[] = [];
     const out = new PassThrough();
     out.on('data', (c: Buffer) => chunks.push(c));
-    await run.downloadArtifact('xml/order 1.xml', out);
+    await api.downloadArtifact('p-gen', dispatch.taskId, 'xml/order 1.xml', out);
     expect(Buffer.concat(chunks).toString('utf8')).toBe('<order id="1"/>');
 
     const zipChunks: Buffer[] = [];
     const zipOut = new PassThrough();
     zipOut.on('data', (c: Buffer) => zipChunks.push(c));
-    await run.downloadArtifacts(zipOut);
+    await api.downloadArtifacts('p-gen', dispatch.taskId, zipOut);
     expect(Buffer.concat(zipChunks).toString('utf8')).toContain('fake-zip');
 
     // Update & clear task comment

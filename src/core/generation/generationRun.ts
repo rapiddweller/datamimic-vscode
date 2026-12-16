@@ -2,13 +2,10 @@
 // Copyright (c) 2026 rapiddweller
 // SPDX-License-Identifier: MIT
 
-import type { Writable } from 'node:stream';
 import { AsyncMutex } from '../asyncUtils.js';
-import type { PlatformSessionFence } from '../platform/index.js';
 import {
   type GenerationApi,
   type PreviewContent,
-  type TaskArtifact,
   type TaskStatus,
   isTerminalStatus,
 } from './generationApi.js';
@@ -125,29 +122,6 @@ export class GenerationRun {
         needsRefresh,
       };
     });
-  }
-
-  async stop(): Promise<void> {
-    await this.api.stop(this.taskId);
-  }
-
-  async artifacts(): Promise<TaskArtifact[]> {
-    return this.api.artifacts(this.projectId, this.taskId);
-  }
-
-  async downloadArtifact(
-    artifactPath: string,
-    output: Writable,
-    keepGoing: () => boolean = () => true,
-  ): Promise<PlatformSessionFence> {
-    return this.api.downloadArtifact(this.projectId, this.taskId, artifactPath, output, keepGoing);
-  }
-
-  async downloadArtifacts(
-    output: Writable,
-    keepGoing: () => boolean = () => true,
-  ): Promise<PlatformSessionFence> {
-    return this.api.downloadArtifacts(this.projectId, this.taskId, output, keepGoing);
   }
 
   close(): void {

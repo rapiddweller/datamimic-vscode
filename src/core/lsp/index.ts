@@ -13,7 +13,6 @@ export {
   type LspClientHost,
   type LspClientSession,
   type LspPathMapper,
-  type LspServiceOptions,
   type LspState,
   type LspStatus,
   type LspTarget,
