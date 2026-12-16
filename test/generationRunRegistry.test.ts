@@ -359,4 +359,29 @@ describe('GenerationRunRegistry: one observation owner per run', () => {
     expect(ended).toBe(1);
     expect(registry.activeCount).toBe(0);
   });
+
+  it('binds polling to the context of the run and drops a result that arrives after its sign-in ended', async () => {
+    let current = true;
+    const { api } = stubApi({
+      observe: () => {
+        current = false;
+        return { kind: 'known', status: 'RUNNING' };
+      },
+    });
+    const forContext = vi.spyOn(api, 'forContext');
+    const registry = new GenerationRunRegistry({ api, pollIntervalMs: POLL_MS });
+    const context = { ...auth(ORIGIN_A, 1), isCurrent: () => current };
+    const snapshots: GenerationSnapshot[] = [];
+    let ended = 0;
+
+    const run = registry.observe({ ...ref(ORIGIN_A, 'p-1', 't-1'), auth: context });
+    run.subscribe((snapshot) => snapshots.push(snapshot), () => (ended += 1));
+    await settle();
+
+    expect(forContext.mock.calls[0]?.[0]).toBe(context);
+    expect(snapshots).toEqual([]);
+    expect(run.latest).toBeNull();
+    expect(ended).toBe(1);
+    expect(registry.activeCount).toBe(0);
+  });
 });
