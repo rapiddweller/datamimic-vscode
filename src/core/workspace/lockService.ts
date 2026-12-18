@@ -117,7 +117,7 @@ export class LockService {
       return existing.grant;
     }
     const grant = await this.api.acquire(new DocumentRef(this.projectId, projectPath));
-    this.adopt(projectPath, grant);
+    await this.adoptUnlessClosed(projectPath, grant);
     return grant;
   }
 
@@ -127,7 +127,7 @@ export class LockService {
       throw new Error('Workspace session is closed.');
     }
     const grant = await this.api.takeover(new DocumentRef(this.projectId, projectPath), expectedGeneration);
-    this.adopt(projectPath, grant);
+    await this.adoptUnlessClosed(projectPath, grant);
     return grant;
   }
 
@@ -200,6 +200,23 @@ export class LockService {
       this.cancelLeaseTimer(lease);
     }
     this.onAccessChanged(projectPath);
+  }
+
+  /**
+   * The workspace can close while the platform grants a lease. Shutdown cannot release a lease it does not
+   * hold yet, so give the lease back here. Otherwise, the file stays locked until the lease expires.
+   */
+  private async adoptUnlessClosed(projectPath: string, grant: LockGrant): Promise<void> {
+    if (this.accepting()) {
+      this.adopt(projectPath, grant);
+      return;
+    }
+    try {
+      await this.api.release(new DocumentRef(this.projectId, projectPath), grant.generation);
+    } catch {
+      // If release fails, the platform expires the lease on its own.
+    }
+    throw new Error('Workspace session is closed.');
   }
 
   private adopt(projectPath: string, grant: LockGrant): void {
