@@ -361,6 +361,46 @@ describe('WorkspaceManager lifecycle ownership, fencing, and metadata validation
     expect(observedStates).toEqual(['connecting', 'connected', 'disconnecting', 'disconnected']);
   });
 
+  it('skips listeners unsubscribed during dispatch and isolates non-Error throws and logger failures', async () => {
+    platform.addProject('proj-unsub', 'UnsubProj');
+    platform.putFile('proj-unsub', 'datamimic.xml', '<setup/>');
+    const dir = makeProjectDir('unsub', 'proj-unsub', 'UnsubProj');
+
+    const { sessions, http } = await signedIn();
+    const auth = sessions.currentContext()!;
+    const callsB: WorkspaceState['kind'][] = [];
+    const callsC: WorkspaceState['kind'][] = [];
+
+    const manager = new WorkspaceManager({
+      transport: testTransport(sessions, http.clientBindingId),
+      editor: { hasUnsavedEdits: () => false, filesChanged: () => {} },
+      log: () => {
+        throw new Error('logger boom');
+      },
+    });
+
+    let unsubB: (() => void) | null = null;
+    manager.subscribeState(() => {
+      unsubB?.();
+      throw 'non-error failure';
+    });
+    unsubB = manager.subscribeState((state) => {
+      callsB.push(state.kind);
+    });
+    manager.subscribeState((state) => {
+      callsC.push(state.kind);
+    });
+
+    await manager.reconcile([dir], auth);
+    expect(manager.state.kind).toBe('connected');
+    expect(callsB).toEqual([]);
+    expect(callsC).toEqual(['connecting', 'connected']);
+
+    await manager.close(true);
+    expect(manager.state.kind).toBe('disconnected');
+    expect(callsC).toEqual(['connecting', 'connected', 'disconnecting', 'disconnected']);
+  });
+
   it('releases the sync claim on shutdown timeout and blocks stale session work while the folder is reused', async () => {
     platform.addProject('proj-timeout', 'TimeoutProj');
     platform.putFile('proj-timeout', 'datamimic.xml', '<setup/>');

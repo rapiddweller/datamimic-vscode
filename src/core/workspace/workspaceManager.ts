@@ -115,7 +115,14 @@ export class WorkspaceManager {
     this.#options = options;
     this.#workspaceApi = new WorkspaceApi(options.transport.http);
     this.#locksApi = new LocksApi(options.transport.http);
-    this.#log = options.log ?? (() => {});
+    const rawLog = options.log;
+    this.#log = (message: string) => {
+      try {
+        rawLog?.(message);
+      } catch {
+        // Isolate external logger failures so they never break lifecycle transitions.
+      }
+    };
     this.#shutdownTimeoutMs = options.shutdownTimeoutMs ?? 10_000;
   }
 
@@ -384,6 +391,9 @@ export class WorkspaceManager {
             return;
           }
           for (const listener of Array.from(this.#updateListeners)) {
+            if (!this.#updateListeners.has(listener)) {
+              continue;
+            }
             try {
               listener({ active: connected, update });
             } catch (error) {
@@ -475,6 +485,9 @@ export class WorkspaceManager {
   #setState(next: WorkspaceState): void {
     this.#currentState = next;
     for (const listener of Array.from(this.#stateListeners)) {
+      if (!this.#stateListeners.has(listener)) {
+        continue;
+      }
       try {
         listener(next);
       } catch (error) {

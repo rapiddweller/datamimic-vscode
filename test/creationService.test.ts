@@ -16,7 +16,7 @@ import {
   UploadFileType,
   type UploadStatus,
   type WorkspaceCreationPort,
-  type WorkspacePort,
+  type WorkspaceSyncPort,
 } from '../src/core/workspace/index.js';
 
 const origin = PlatformOrigin.parse('https://platform.example.com');
@@ -154,15 +154,20 @@ function harness(uploadStatus: () => UploadStatus = () => ({ kind: 'succeeded', 
     },
     uploadTaskStatus: async () => uploadStatus(),
   };
-  const workspace = {
+  const workspace: WorkspaceSyncPort = {
     project,
     projectId: project.projectId,
     refreshAndSync: async () => {
       calls.pull += 1;
     },
     isFileSynced: () => true,
-    paths: { resolve: (p: string) => `/local/${p}` },
-  } as unknown as WorkspacePort;
+    paths: {
+      root: '/local',
+      resolve: (p: string) => `/local/${p}`,
+      pathOf: () => null,
+      syncedFile: () => null,
+    },
+  };
   const svc = createCreationService({ creationPort, currentAuthContext: () => current });
   const signIn = (next: ReturnType<typeof context> | null) => {
     current = next;
