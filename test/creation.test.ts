@@ -84,14 +84,14 @@ describe('File creation, model generation, and GWA/AMA migration', () => {
     const workspaceApi = new WorkspaceApi(http);
     const port = createWorkspaceCreationPort({ http });
     const folder = new ProjectFolder(path.join(tempRoot, 'proj'));
-    const session = new WorkspaceSession(
-      'p-create',
+    const session = new WorkspaceSession({
+      projectId: 'p-create',
       folder,
-      workspaceApi,
-      new LocksApi(http),
-      testTransport(sessions, http.clientBindingId),
-      { hasUnsavedEdits: () => false, filesChanged: () => {} },
-    );
+      workspace: workspaceApi,
+      locksApi: new LocksApi(http),
+      transport: testTransport(sessions, http.clientBindingId),
+      editor: { hasUnsavedEdits: () => false, filesChanged: () => {} },
+    });
 
     try {
       const templates = await workspaceApi.templates('p-create');
@@ -129,14 +129,14 @@ describe('File creation, model generation, and GWA/AMA migration', () => {
     const workspaceApi = new WorkspaceApi(http);
     const port = createWorkspaceCreationPort({ http });
     const folder = new ProjectFolder(path.join(tempRoot, 'up-proj'));
-    const session = new WorkspaceSession(
-      'p-up',
+    const session = new WorkspaceSession({
+      projectId: 'p-up',
       folder,
-      workspaceApi,
-      new LocksApi(http),
-      testTransport(sessions, http.clientBindingId),
-      { hasUnsavedEdits: () => false, filesChanged: () => {} },
-    );
+      workspace: workspaceApi,
+      locksApi: new LocksApi(http),
+      transport: testTransport(sessions, http.clientBindingId),
+      editor: { hasUnsavedEdits: () => false, filesChanged: () => {} },
+    });
 
     try {
       // JSON model with template upload + transient poll outage recovery

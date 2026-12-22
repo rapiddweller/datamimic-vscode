@@ -315,14 +315,14 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
     const api = new GenerationApi(http);
     const runs = new GenerationRunRegistry({ api });
     const folder = new ProjectFolder(path.join(tempRoot, 'pre-folder'));
-    const workspace = new WorkspaceSession(
-      'p-pre',
+    const workspace = new WorkspaceSession({
+      projectId: 'p-pre',
       folder,
-      new WorkspaceApi(http),
-      new LocksApi(http),
-      testTransport(sessions, http.clientBindingId),
-      { hasUnsavedEdits: () => false, filesChanged: () => {} },
-    );
+      workspace: new WorkspaceApi(http),
+      locksApi: new LocksApi(http),
+      transport: testTransport(sessions, http.clientBindingId),
+      editor: { hasUnsavedEdits: () => false, filesChanged: () => {} },
+    });
 
     try {
       const auth = sessions.currentContext()!;
@@ -364,14 +364,14 @@ describe('Generation runs, history, nested artifacts, task comments, and Operate
 
       // 3. Failed sync (malformed tree payload) blocks flush and never reports synchronized
       const badFolder = new ProjectFolder(path.join(tempRoot, 'pre-bad-sync'));
-      const badWorkspace = new WorkspaceSession(
-        'p-pre',
-        badFolder,
-        new WorkspaceApi(http),
-        new LocksApi(http),
-        testTransport(sessions, http.clientBindingId),
-        { hasUnsavedEdits: () => false, filesChanged: () => {} },
-      );
+      const badWorkspace = new WorkspaceSession({
+        projectId: 'p-pre',
+        folder: badFolder,
+        workspace: new WorkspaceApi(http),
+        locksApi: new LocksApi(http),
+        transport: testTransport(sessions, http.clientBindingId),
+        editor: { hasUnsavedEdits: () => false, filesChanged: () => {} },
+      });
       platform.overrideTreePayload = { project_id: 'p-pre', revision: '1', entries: 'broken' };
       try {
         const syncBlocked = await badWorkspace.flush();

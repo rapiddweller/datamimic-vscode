@@ -317,4 +317,85 @@ describe('WorkspaceManager lifecycle ownership, fencing, and metadata validation
 
     await manager.close(true);
   });
+
+  it('isolates throwing state and update listeners without breaking lifecycle transitions', async () => {
+    platform.addProject('proj-iso', 'Isolated');
+    platform.putFile('proj-iso', 'datamimic.xml', '<setup/>');
+    const dir = makeProjectDir('isolated', 'proj-iso', 'Isolated');
+
+    const { sessions, http } = await signedIn();
+    const auth = sessions.currentContext()!;
+    const logs: string[] = [];
+    const observedStates: WorkspaceState['kind'][] = [];
+    const observedUpdates: string[] = [];
+
+    const manager = new WorkspaceManager({
+      transport: testTransport(sessions, http.clientBindingId),
+      editor: { hasUnsavedEdits: () => false, filesChanged: () => {} },
+      log: (msg) => logs.push(msg),
+    });
+
+    manager.subscribeState(() => {
+      throw new Error('state listener boom');
+    });
+    manager.subscribeState((state) => {
+      observedStates.push(state.kind);
+    });
+
+    manager.subscribeUpdates(() => {
+      throw new Error('update listener boom');
+    });
+    manager.subscribeUpdates(({ update }) => {
+      observedUpdates.push(update.kind);
+    });
+
+    await manager.reconcile([dir], auth);
+    expect(manager.state.kind).toBe('connected');
+    expect(observedStates).toEqual(['connecting', 'connected']);
+    await waitFor(() => observedUpdates.length > 0);
+    expect(logs.some((m) => m.includes('Workspace state listener failed: state listener boom'))).toBe(true);
+    expect(logs.some((m) => m.includes('Workspace update listener failed: update listener boom'))).toBe(true);
+
+    await manager.close(true);
+    expect(manager.state.kind).toBe('disconnected');
+    expect(observedStates).toEqual(['connecting', 'connected', 'disconnecting', 'disconnected']);
+  });
+
+  it('releases the sync claim on shutdown timeout and blocks stale session work while the folder is reused', async () => {
+    platform.addProject('proj-timeout', 'TimeoutProj');
+    platform.putFile('proj-timeout', 'datamimic.xml', '<setup/>');
+    const dir = makeProjectDir('timeout', 'proj-timeout', 'TimeoutProj');
+
+    const { sessions, http } = await signedIn();
+    const auth = sessions.currentContext()!;
+
+    const manager1 = new WorkspaceManager({
+      transport: testTransport(sessions, http.clientBindingId),
+      editor: { hasUnsavedEdits: () => false, filesChanged: () => {} },
+      shutdownTimeoutMs: 25,
+    });
+
+    await manager1.reconcile([dir], auth);
+    const oldActive = manager1.active!;
+    await waitFor(() => oldActive.workspace.streamState === StreamState.LIVE);
+
+    // Close manager1 with a short timeout; claim must be released and old session must reject further work
+    await manager1.close(true);
+    expect(manager1.state.kind).toBe('disconnected');
+
+    const staleFlush = await oldActive.workspace.flush();
+    expect(staleFlush.kind).toBe('blocked');
+    if (staleFlush.kind === 'blocked') {
+      expect(staleFlush.issues[0]?.kind).toBe('staleContext');
+    }
+
+    // Folder is immediately reusable by a new manager
+    const manager2 = new WorkspaceManager({
+      transport: testTransport(sessions, http.clientBindingId),
+      editor: { hasUnsavedEdits: () => false, filesChanged: () => {} },
+    });
+    await manager2.reconcile([dir], auth);
+    expect(manager2.state.kind).toBe('connected');
+    await manager2.close(true);
+  });
 });
