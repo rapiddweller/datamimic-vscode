@@ -8,7 +8,7 @@ import {
   isAuthContextValid,
   projectRefsEqual,
 } from '../platform/index.js';
-import type { FileTemplate, WorkspaceCreationPort, WorkspacePort } from '../workspace/index.js';
+import type { FileTemplate, WorkspaceCreationPort, WorkspaceSyncPort } from '../workspace/index.js';
 import type { CreationFlow } from './creationFlow.js';
 import { type CreationSubmission, validateCreationSubmission } from './creationMessages.js';
 import {
@@ -69,7 +69,7 @@ export type PrepareCreationResult =
 
 export interface ExecuteCreationOptions {
   readonly prepared: PreparedCreation;
-  readonly workspace: WorkspacePort;
+  readonly workspace: WorkspaceSyncPort;
   readonly auth: AuthSessionContext;
   readonly signal?: AbortSignal;
   readonly pollIntervalMs?: number;

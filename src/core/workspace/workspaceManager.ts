@@ -115,7 +115,14 @@ export class WorkspaceManager {
     this.#options = options;
     this.#workspaceApi = new WorkspaceApi(options.transport.http);
     this.#locksApi = new LocksApi(options.transport.http);
-    this.#log = options.log ?? (() => {});
+    const rawLog = options.log;
+    this.#log = (message: string) => {
+      try {
+        rawLog?.(message);
+      } catch {
+        // Isolate external logger failures so they never break lifecycle transitions.
+      }
+    };
     this.#shutdownTimeoutMs = options.shutdownTimeoutMs ?? 10_000;
   }
 
@@ -201,19 +208,19 @@ export class WorkspaceManager {
         throw new Error('Platform session ended while preparing the project folder.');
       }
 
-      const tempWorkspace = new WorkspaceSession(
-        project.id,
+      const tempWorkspace = new WorkspaceSession({
+        projectId: project.id,
         folder,
-        this.#workspaceApi,
-        this.#locksApi,
-        this.#options.transport,
-        {
+        workspace: this.#workspaceApi,
+        locksApi: this.#locksApi,
+        transport: this.#options.transport,
+        editor: {
           hasUnsavedEdits: () => false,
           filesChanged: () => {},
         },
-        (msg) => this.#log(msg),
+        log: (msg) => this.#log(msg),
         projectRef,
-      );
+      });
 
       try {
         await tempWorkspace.syncNow();
@@ -350,18 +357,18 @@ export class WorkspaceManager {
           return;
         }
 
-        const workspacePort = new WorkspaceSession(
-          detected.identity.projectId,
-          detected.folder,
-          this.#workspaceApi,
-          this.#locksApi,
-          this.#options.transport,
-          this.#options.editor,
-          (msg) => this.#log(msg),
+        const workspacePort = new WorkspaceSession({
+          projectId: detected.identity.projectId,
+          folder: detected.folder,
+          workspace: this.#workspaceApi,
+          locksApi: this.#locksApi,
+          transport: this.#options.transport,
+          editor: this.#options.editor,
+          log: (msg) => this.#log(msg),
           projectRef,
-          accessInfo.canEdit,
-          accessInfo.role,
-        );
+          canEditProject: accessInfo.canEdit,
+          projectRole: accessInfo.role,
+        });
 
         const connected: ConnectedWorkspace = Object.freeze({
           identity: detected.identity,
@@ -383,8 +390,16 @@ export class WorkspaceManager {
           if (this.#currentEntry !== entry) {
             return;
           }
-          for (const listener of this.#updateListeners) {
-            listener({ active: connected, update });
+          for (const listener of Array.from(this.#updateListeners)) {
+            if (!this.#updateListeners.has(listener)) {
+              continue;
+            }
+            try {
+              listener({ active: connected, update });
+            } catch (error) {
+              const detail = error instanceof Error ? error.message : String(error);
+              this.#log(`Workspace update listener failed: ${detail}`);
+            }
           }
         });
 
@@ -469,8 +484,16 @@ export class WorkspaceManager {
 
   #setState(next: WorkspaceState): void {
     this.#currentState = next;
-    for (const listener of this.#stateListeners) {
-      listener(next);
+    for (const listener of Array.from(this.#stateListeners)) {
+      if (!this.#stateListeners.has(listener)) {
+        continue;
+      }
+      try {
+        listener(next);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        this.#log(`Workspace state listener failed: ${detail}`);
+      }
     }
   }
 }

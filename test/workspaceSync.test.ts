@@ -142,17 +142,17 @@ describe('Workspace folder, three-way sync, locks, and live event stream', () =>
     const missingEvents: Set<string>[] = [];
     const problemEvents: string[] = [];
 
-    const session = new WorkspaceSession(
-      'proj-1',
+    const session = new WorkspaceSession({
+      projectId: 'proj-1',
       folder,
-      new WorkspaceApi(http),
-      new LocksApi(http),
-      testTransport(sessions, http.clientBindingId),
-      {
+      workspace: new WorkspaceApi(http),
+      locksApi: new LocksApi(http),
+      transport: testTransport(sessions, http.clientBindingId),
+      editor: {
         hasUnsavedEdits: (file) => unsaved.has(path.resolve(file)),
         filesChanged: () => {},
       },
-    );
+    });
     session.subscribe((u) => {
       if (u.kind === 'missingLocally') {
         missingEvents.push(u.paths);
@@ -277,14 +277,14 @@ describe('Workspace folder, three-way sync, locks, and live event stream', () =>
 
     const { sessions, http } = await signedInSession();
     const folder = new ProjectFolder(path.join(tempRoot, 'collab'));
-    const session = new WorkspaceSession(
-      'proj-ws',
+    const session = new WorkspaceSession({
+      projectId: 'proj-ws',
       folder,
-      new WorkspaceApi(http),
-      new LocksApi(http),
-      testTransport(sessions, http.clientBindingId),
-      { hasUnsavedEdits: () => false, filesChanged: () => {} },
-    );
+      workspace: new WorkspaceApi(http),
+      locksApi: new LocksApi(http),
+      transport: testTransport(sessions, http.clientBindingId),
+      editor: { hasUnsavedEdits: () => false, filesChanged: () => {} },
+    });
 
     try {
       session.start();

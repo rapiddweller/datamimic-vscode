@@ -18,7 +18,7 @@ export {
   createWorkspaceCreationPort,
   type WorkspaceCreationPort,
 } from './workspaceCreationPort.js';
-export { StreamState, type LockProjection, type OwnerRelation } from './workspaceEvents.js';
+export { StreamState, type OwnerRelation } from './workspaceEvents.js';
 export {
   createWorkspaceManager,
   type WorkspaceManager,
@@ -39,7 +39,9 @@ export {
   type FlushResult,
   type SyncIssue,
   type SyncedFileRef,
+  type WorkspaceFlushPort,
   type WorkspacePathMapper,
   type WorkspacePort,
+  type WorkspaceSyncPort,
   type WorkspaceUpdate,
 } from './workspacePort.js';

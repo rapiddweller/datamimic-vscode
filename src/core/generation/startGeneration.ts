@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 import { type AuthSessionContext, isAuthContextValid } from '../platform/index.js';
-import type { EditorSavePort, SyncIssue, WorkspacePort } from '../workspace/index.js';
+import type { EditorSavePort, SyncIssue, WorkspaceFlushPort } from '../workspace/index.js';
 import type { GenerationApi, TaskType } from './generationApi.js';
 import {
   type GenerationRunRegistry,
@@ -14,7 +14,7 @@ import {
 export type StartGenerationDecision = 'proceed' | 'cancel';
 
 export interface StartGenerationInput {
-  readonly workspace: WorkspacePort;
+  readonly workspace: WorkspaceFlushPort;
   readonly auth: AuthSessionContext;
   readonly taskType: TaskType;
   readonly api: GenerationApi;

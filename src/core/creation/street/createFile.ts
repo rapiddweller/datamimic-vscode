@@ -5,7 +5,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CancellationError, isTransientError, sleep } from '../../platform/index.js';
-import type { WorkspaceCreationPort, WorkspacePort } from '../../workspace/index.js';
+import type { WorkspaceCreationPort, WorkspaceSyncPort } from '../../workspace/index.js';
 import type { Field } from '../creationFlow.js';
 import { type CreationRequest, targetPaths } from './creationRequest.js';
 
@@ -35,7 +35,7 @@ const MAX_POLL_OUTAGES = 5;
 export async function createOnPlatform(
   request: CreationRequest,
   creationPort: WorkspaceCreationPort,
-  workspace: Pick<WorkspacePort, 'projectId'>,
+  workspace: Pick<WorkspaceSyncPort, 'projectId'>,
   options: { pollIntervalMs?: number; deadlineMs?: number; signal?: AbortSignal } = {},
 ): Promise<PlatformResult> {
   const pollIntervalMs = options.pollIntervalMs ?? 2_000;
@@ -111,7 +111,7 @@ export async function createOnPlatform(
 export async function existingTargets(
   request: CreationRequest,
   creationPort: Pick<WorkspaceCreationPort, 'listRemoteFilePaths'>,
-  workspace: Pick<WorkspacePort, 'projectId'>,
+  workspace: Pick<WorkspaceSyncPort, 'projectId'>,
 ): Promise<string[]> {
   const remoteFilePaths = await creationPort.listRemoteFilePaths(workspace.projectId);
   const remoteSet = new Set(remoteFilePaths);
@@ -174,7 +174,7 @@ export function withEmbeddedFiles(fields: readonly Field[], values: Record<strin
 }
 
 /** Pulls files created on the platform into the local folder via sync. Never throws except CancellationError. */
-export async function pullCreated(paths: readonly string[], workspace: WorkspacePort): Promise<CreatedFile[]> {
+export async function pullCreated(paths: readonly string[], workspace: WorkspaceSyncPort): Promise<CreatedFile[]> {
   try {
     await workspace.refreshAndSync();
   } catch (error) {

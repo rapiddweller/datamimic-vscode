@@ -53,6 +53,19 @@ export function createWorkspacePathMapper(folder: ProjectFolder, project: Projec
   });
 }
 
+export interface WorkspaceSessionOptions {
+  readonly projectId: string;
+  readonly folder: ProjectFolder;
+  readonly workspace: WorkspaceApi;
+  readonly locksApi: LocksApi;
+  readonly transport: Pick<PlatformTransport, 'clientBindingId' | 'currentContext' | 'openWebSocket'>;
+  readonly editor: LocalEditor;
+  readonly log?: (message: string) => void;
+  readonly projectRef?: ProjectRef;
+  readonly canEditProject?: boolean;
+  readonly projectRole?: string | null;
+}
+
 /**
  * Coordinates one synced platform project folder: tree, live locks, edit leases, uploads, and three-way sync.
  * Internal to `src/core/workspace/`; callers interact exclusively through [WorkspacePort].
@@ -78,18 +91,19 @@ export class WorkspaceSession implements WorkspacePort {
   public readonly project: ProjectRef;
   public readonly paths: WorkspacePathMapper;
 
-  constructor(
-    projectId: string,
-    folder: ProjectFolder,
-    workspace: WorkspaceApi,
-    locksApi: LocksApi,
-    transport: Pick<PlatformTransport, 'clientBindingId' | 'currentContext' | 'openWebSocket'>,
-    editor: LocalEditor,
-    log: (message: string) => void = () => {},
-    projectRef?: ProjectRef,
-    canEditProject: boolean = true,
-    projectRole: string | null = null,
-  ) {
+  constructor(options: WorkspaceSessionOptions) {
+    const {
+      projectId,
+      folder,
+      workspace,
+      locksApi,
+      transport,
+      editor,
+      log = () => {},
+      projectRef,
+      canEditProject = true,
+      projectRole = null,
+    } = options;
     this.projectId = projectId;
     this.#folder = folder;
     this.#workspace = workspace;

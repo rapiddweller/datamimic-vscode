@@ -10,7 +10,7 @@ import {
   type ProjectRef,
   isAuthContextValid,
 } from '../platform/index.js';
-import type { EditorSavePort, SyncIssue, WorkspacePort } from '../workspace/index.js';
+import type { EditorSavePort, SyncIssue, WorkspaceFlushPort } from '../workspace/index.js';
 import {
   GenerationApi,
   type GenerationTaskPage,
@@ -39,7 +39,7 @@ export interface CreateGenerationServiceOptions {
 }
 
 export interface GenerationStartOptions {
-  readonly workspace: WorkspacePort;
+  readonly workspace: WorkspaceFlushPort;
   readonly auth: AuthSessionContext;
   readonly taskType: TaskType;
   readonly editorSaver?: EditorSavePort;

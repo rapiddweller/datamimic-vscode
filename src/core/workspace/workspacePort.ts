@@ -123,27 +123,36 @@ export interface FlushOptions {
   readonly timeoutMs?: number;
 }
 
+/** Narrow capability for Generation: flushes dirty saves and pending uploads before dispatch. */
+export interface WorkspaceFlushPort {
+  readonly project: ProjectRef;
+  /** Saves dirty documents (when an editor saver is provided), syncs, awaits uploads, and reports explicit blockers. */
+  flush(options?: FlushOptions): Promise<FlushResult>;
+}
+
+/** Narrow capability for Creation: pulls newly created platform files and resolves local paths. */
+export interface WorkspaceSyncPort {
+  readonly project: ProjectRef;
+  readonly projectId: string;
+  readonly paths: WorkspacePathMapper;
+  refreshAndSync(): Promise<void>;
+  /** Reports whether [projectPath] is present locally, recorded as synced, and not in conflict. */
+  isFileSynced(projectPath: string): boolean;
+}
+
 /**
  * Typed public API of an active synced Workspace.
  * Hides ProjectSync, LockService, FileSaver, FileBases, and ProjectFolder behind one owner.
  */
-export interface WorkspacePort {
-  readonly project: ProjectRef;
-  readonly projectId: string;
+export interface WorkspacePort extends WorkspaceFlushPort, WorkspaceSyncPort {
   readonly root: string;
   readonly streamState: StreamState;
-  readonly paths: WorkspacePathMapper;
 
   reconnect(): void;
   syncNow(): Promise<void>;
-  refreshAndSync(): Promise<void>;
   applyFileEvent(event: FileEvent): void;
   getFileState(projectPath: string): FileState;
   resolveFileIssue(resolution: FileResolution): Promise<void>;
   requestLeaseIfNeeded(projectPath: string): void;
-  /** Saves dirty documents (when an editor saver is provided), syncs, awaits uploads, and reports explicit blockers. */
-  flush(options?: FlushOptions): Promise<FlushResult>;
-  /** Reports whether [projectPath] is present locally, recorded as synced, and not in conflict. */
-  isFileSynced(projectPath: string): boolean;
   subscribe(listener: WorkspaceUpdateListener): () => void;
 }
