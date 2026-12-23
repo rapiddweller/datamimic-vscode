@@ -436,6 +436,51 @@ export class FakePlatform {
       return;
     }
 
+    // Streamable HTTP MCP endpoint authenticated by short-lived project access token (no browser session cookie)
+    const mcpMatch = pathname.match(/^\/api\/v2\/mcp\/projects\/([^/]+)$/);
+    if (method === 'POST' && mcpMatch) {
+      const mcpProjectId = decodeURIComponent(mcpMatch[1]);
+      const mcpProject = this.projects.get(mcpProjectId);
+      if (!mcpProject) {
+        return sendJson(res, 404, { code: 'NOT_FOUND', detail: 'Project not found.' });
+      }
+      const authHeader = req.headers.authorization;
+      const bearer =
+        typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+          ? authHeader.slice('Bearer '.length).trim()
+          : '';
+      const validToken = Array.from(mcpProject.tokens.values()).find((t) => t.secret === bearer);
+      if (!validToken) {
+        return sendJson(res, 401, { detail: 'Invalid or revoked project access token.' });
+      }
+      const binding = String(req.headers['x-datamimic-client-binding'] ?? '');
+      if (!binding.startsWith('dm-agent-')) {
+        return sendJson(res, 400, { detail: 'Missing agent client binding header.' });
+      }
+      const rpc = JSON.parse(rawBody.toString('utf8')) as { jsonrpc?: string; id?: number | string; method?: string };
+      if (rpc.method === 'initialize') {
+        return sendJson(res, 200, {
+          jsonrpc: '2.0',
+          id: rpc.id ?? 1,
+          result: {
+            protocolVersion: '2025-03-26',
+            serverInfo: { name: `datamimic-${mcpProject.id}`, version: '1.0.0' },
+            capabilities: { tools: {} },
+          },
+        });
+      }
+      if (rpc.method === 'tools/list') {
+        return sendJson(res, 200, {
+          jsonrpc: '2.0',
+          id: rpc.id ?? 2,
+          result: {
+            tools: [{ name: 'datamimic_list_files', description: 'List files in the DATAMIMIC project.' }],
+          },
+        });
+      }
+      return sendJson(res, 400, { jsonrpc: '2.0', id: rpc.id ?? null, error: { code: -32601, message: 'Method not found' } });
+    }
+
     // All other routes require authenticated cookie + exact Origin on unsafe methods
     if (!this.isAuthenticated(req)) {
       return sendJson(res, 401, { detail: 'Session expired.' });

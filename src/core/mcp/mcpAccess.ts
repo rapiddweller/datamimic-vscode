@@ -21,7 +21,6 @@ import {
 
 export const MCP_RENEWAL_MARGIN_MS = 4 * 60 * 60 * 1_000;
 const TOKEN_LIFETIME_MS = 24 * 60 * 60 * 1_000;
-const ALLOWED_ROLES = new Set(['viewer', 'runner', 'editor']);
 const ROLE_PRIORITY = ['editor', 'runner', 'viewer'] as const;
 
 export interface ProjectToken {
@@ -150,8 +149,8 @@ export class ProjectTokensApi {
       `/api/v2/projects/${encodeQueryValue(projectId)}/access`,
     );
     const roles = response?.assignable_token_roles;
-    if (!Array.isArray(roles) || !roles.every((role) => ALLOWED_ROLES.has(role))) {
-      throw new Error('The platform returned an unknown token role.');
+    if (!Array.isArray(roles) || !roles.every((role) => typeof role === 'string')) {
+      throw new Error('The platform returned an invalid token role list.');
     }
     return roles;
   }

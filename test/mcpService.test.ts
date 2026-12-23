@@ -94,14 +94,46 @@ describe('McpService: one owner for definition, renewal, and cleanup', () => {
     expect(service.getDefinition()).toEqual({
       label: 'DATAMIMIC Platform (Demo)',
       url: 'https://platform.example.com/api/v2/mcp/projects/p1',
+      version: 'p1:0',
     });
     const first = await service.resolve();
     expect(first?.headers?.Authorization).toBe('Bearer test-secret-1');
+    expect(first?.version).toBe('p1:1');
     expect(service.getDefinition()?.headers?.Authorization).toBe('Bearer test-secret-1');
+    expect(service.getDefinition()?.version).toBe('p1:1');
     const second = await service.resolve();
     expect(second?.headers?.Authorization).toBe('Bearer test-secret-2');
+    expect(second?.version).toBe('p1:2');
     expect(publishCalls).toBe(2);
     expect(logs.join('\n')).not.toContain('test-secret');
+  });
+
+  it('keeps connect idempotent when target, session, and settings are unchanged, and deduplicates concurrent resolve calls', async () => {
+    let changeEvents = 0;
+    service.subscribe(() => {
+      changeEvents += 1;
+    });
+
+    await service.connect(target);
+    expect(changeEvents).toBe(1);
+
+    // Repeating connect with identical binding is a no-op (does not churn VS Code MCP or .cursor/mcp.json)
+    await service.connect({ ...target, project: createProjectRef(origin, 'p1') });
+    expect(changeEvents).toBe(1);
+
+    // Concurrent resolve() calls share a single publish
+    let release!: () => void;
+    gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const p1 = service.resolve();
+    const p2 = service.resolve();
+    gate = null;
+    release();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(publishCalls).toBe(1);
+    expect(r1?.headers?.Authorization).toBe('Bearer test-secret-1');
+    expect(r2?.headers?.Authorization).toBe('Bearer test-secret-1');
   });
 
   it('returns nothing when disabled, signed out, or not bound', async () => {

@@ -77,19 +77,31 @@ export class DatamimicMcpProvider
   provideMcpServerDefinitions(): vscode.McpHttpServerDefinition[] {
     const definition = this.service.getDefinition();
     return definition
-      ? [new vscode.McpHttpServerDefinition(definition.label, vscode.Uri.parse(definition.url), definition.headers)]
+      ? [
+          new vscode.McpHttpServerDefinition(
+            definition.label,
+            vscode.Uri.parse(definition.url),
+            definition.headers ? { ...definition.headers } : undefined,
+            definition.version,
+          ),
+        ]
       : [];
   }
 
   async resolveMcpServerDefinition(
     server: vscode.McpHttpServerDefinition,
+    token?: vscode.CancellationToken,
   ): Promise<vscode.McpHttpServerDefinition | undefined> {
+    if (token?.isCancellationRequested) {
+      return undefined;
+    }
     const definition = await this.service.resolve();
-    if (!definition) {
+    if (!definition || token?.isCancellationRequested) {
       return undefined;
     }
     server.uri = vscode.Uri.parse(definition.url);
     server.headers = { ...definition.headers };
+    server.version = definition.version;
     return server;
   }
 

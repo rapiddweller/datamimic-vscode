@@ -6,7 +6,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createMcpService } from '../src/core/mcp/index.js';
 import { MCP_RENEWAL_MARGIN_MS, McpAccess, McpCredentialLock, McpRenewalSchedule, ProjectTokensApi } from '../src/core/mcp/mcpAccess.js';
+import { createPlatformRuntime, createProjectRef } from '../src/core/platform/index.js';
 import { PlatformHttp } from '../src/core/platform/platformHttp.js';
 import { SessionService } from '../src/core/platform/sessionService.js';
 import { FakePlatform } from './fakePlatform.js';
@@ -88,6 +90,90 @@ describe('Project-scoped MCP token lifecycle and renewal schedule', () => {
     await expect(access.publish(platform.origin, 'p-mcp', '/workspace/a')).rejects.toThrow(
       /does not allow MCP token creation/,
     );
+
+    // Extra unrecognized platform roles (e.g. 'admin') do not break token creation when a known role exists
+    project.assignableRoles = ['admin', 'editor', 'runner', 'viewer'];
+    const server5 = await access.publish(platform.origin, 'p-mcp', '/workspace/a');
+    expect(server5.headers['Authorization']).toMatch(/^Bearer pat-secret-/);
+  });
+
+  it('completes a real Streamable HTTP MCP agent initialize and tools/list handshake and rejects revoked tokens', async () => {
+    const project = platform.addProject('p-agent', 'AgentLive');
+    const runtime = createPlatformRuntime({
+      storage: { load: () => undefined, save: () => {} },
+      clientBindingId: 'ide-agent-test',
+    });
+    await runtime.auth.initialize();
+    await runtime.auth.login(platform.origin, platform.validEmail, platform.validPassword);
+
+    const storeData = new Map<string, string>();
+    const workspaceRoot = path.join(tempRoot, 'agent-ws');
+    fs.mkdirSync(workspaceRoot, { recursive: true });
+
+    const service = createMcpService({
+      transport: runtime.transport,
+      productCode: 'vscode',
+      store: {
+        load: (k) => storeData.get(k),
+        save: (k, v) => {
+          storeData.set(k, v);
+        },
+      },
+      lockDir: path.join(tempRoot, 'agent-locks'),
+      settings: () => ({ enabled: true, writeCursorConfig: true }),
+      log: () => {},
+      warn: () => {},
+    });
+
+    try {
+      await service.connect({
+        project: createProjectRef(platform.origin, 'p-agent'),
+        projectName: 'AgentLive',
+        root: workspaceRoot,
+      });
+
+      const def = await service.resolve();
+      expect(def).not.toBeNull();
+      expect(def?.headers?.Authorization).toMatch(/^Bearer pat-secret-/);
+      expect(def?.headers?.['X-DATAMIMIC-Client-Binding']).toMatch(/^dm-agent-/);
+
+      // Simulate an MCP agent calling initialize + tools/list on the resolved server definition
+      const initRes = await fetch(def!.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...def!.headers },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+      });
+      expect(initRes.status).toBe(200);
+      const initBody = (await initRes.json()) as { result: { serverInfo: { name: string } } };
+      expect(initBody.result.serverInfo.name).toBe('datamimic-p-agent');
+
+      const toolsRes = await fetch(def!.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...def!.headers },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+      });
+      expect(toolsRes.status).toBe(200);
+      const toolsBody = (await toolsRes.json()) as { result: { tools: Array<{ name: string }> } };
+      expect(toolsBody.result.tools.map((t) => t.name)).toContain('datamimic_list_files');
+
+      // Cursor config file carries the same working URL and Bearer token
+      const cursorConfig = JSON.parse(
+        fs.readFileSync(path.join(workspaceRoot, '.cursor', 'mcp.json'), 'utf8'),
+      ) as { mcpServers: Record<string, { url: string; headers: Record<string, string> }> };
+      expect(cursorConfig.mcpServers['datamimic-platform'].url).toBe(def!.url);
+      expect(cursorConfig.mcpServers['datamimic-platform'].headers.Authorization).toBe(def!.headers!.Authorization);
+
+      // Revoking the token on the platform immediately causes MCP requests to fail with 401
+      project.tokens.clear();
+      const revokedRes = await fetch(def!.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...def!.headers },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }),
+      });
+      expect(revokedRes.status).toBe(401);
+    } finally {
+      service.dispose();
+    }
   });
 
   it('schedules renewal 4 hours before expiry and caps transient retries at 17 attempts', () => {
